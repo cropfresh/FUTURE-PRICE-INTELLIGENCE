@@ -28,6 +28,7 @@ def top_pairs(limit: int) -> list[tuple]:
         cur.execute(
             """SELECT commodity, mandi, count(*) AS n FROM mandi_prices
                WHERE modal_price IS NOT NULL
+                 AND arrival_date >= current_date - interval '14 days'
                GROUP BY 1, 2 ORDER BY n DESC LIMIT %s""",
             (limit,),
         )

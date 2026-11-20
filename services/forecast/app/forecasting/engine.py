@@ -21,6 +21,10 @@ MIN_HISTORY = 14          # days of history required to forecast at all
 HORIZON_DAYS = 7          # baseline horizon; API caps at 30
 WEEKLY_SEASONAL = 7
 LGBM_MIN_TRAIN = 90       # min history before the ladder promotes LightGBM
+# Pairs whose backtested MAPE exceeds this are not forecast: the series is too
+# volatile for a trustworthy 7-day prediction. The pair simply gets no new
+# forecast (existing rows age out and surface as stale) instead of a misleading one.
+GATE_MAPE = 0.12
 
 
 def _seasonal_naive(prices, horizon):
@@ -97,6 +101,31 @@ def _lightgbm(prices, horizon, last_date):
     return np.array(preds)
 
 
+def _ensemble(prices, horizon):
+    """Median of seasonal_naive / moving_avg / Holt-Winters point forecasts.
+    More robust than any single member on volatile series."""
+    parts = []
+    sn = _seasonal_naive(prices, horizon)
+    if sn is not None:
+        parts.append(sn)
+    ma = _moving_avg(prices, horizon)
+    if ma is not None:
+        parts.append(ma)
+    try:
+        from statsmodels.tsa.holtwinters import ExponentialSmoothing
+
+        if len(prices) >= 14:
+            es = ExponentialSmoothing(
+                prices, trend="add", seasonal="add",
+                seasonal_periods=WEEKLY_SEASONAL).fit(optimized=True)
+            parts.append(np.asarray(es.forecast(horizon), dtype=float))
+    except Exception:
+        pass
+    if len(parts) < 2:
+        return None
+    return np.median(parts, axis=0)
+
+
 def _fit_model(prices, horizon, model: str, last_date=None):
     """Dispatch by model name chosen by the backtest harness."""
     if model == "lightgbm":
@@ -105,6 +134,8 @@ def _fit_model(prices, horizon, model: str, last_date=None):
         return _seasonal_naive(prices, horizon)
     if model == "moving_avg":
         return _moving_avg(prices, horizon)
+    if model == "ensemble":
+        return _ensemble(prices, horizon)
     return None  # holt_winters handled in forecast_series
 
 
@@ -176,9 +207,13 @@ def forecast_series(series: list[tuple], horizon: int = HORIZON_DAYS,
     return out
 
 
-def evaluate_yesterday(conn: psycopg.Connection) -> int:
-    """Compare forecasts made for yesterday against actual reported prices."""
-    yesterday = dt.date.today() - dt.timedelta(days=1)
+def evaluate_yesterday(conn: psycopg.Connection,
+                       for_date: dt.date | None = None) -> int:
+    """Compare forecasts made for a date against actual reported prices.
+
+    Defaults to yesterday (the daily-job case); pass a date to backfill
+    evaluations for days where both forecast and actual exist."""
+    yesterday = for_date or (dt.date.today() - dt.timedelta(days=1))
     with conn.cursor() as cur:
         cur.execute(
             """SELECT pf.commodity, pf.mandi, pf.forecast_price, pf.model,
@@ -229,11 +264,15 @@ def run_daily(conn: psycopg.Connection, horizon: int = HORIZON_DAYS,
                    WHERE modal_price IS NOT NULL""")
             pairs = cur.fetchall()
 
-    generated = skipped = 0
+    generated = gated = skipped = 0
     now = dt.datetime.now(dt.timezone.utc)
     for commodity, mandi in pairs:
         series = load_series(conn, commodity, mandi)
         model_name, backtest_mape = best_model_for(conn, commodity, mandi)
+        # Accuracy gate: skip pairs the backtest showed we cannot predict well.
+        if backtest_mape is not None and backtest_mape > GATE_MAPE:
+            gated += 1
+            continue
         fcs = forecast_series(series, horizon, model_name)
         if not fcs:
             skipped += 1
@@ -257,4 +296,5 @@ def run_daily(conn: psycopg.Connection, horizon: int = HORIZON_DAYS,
         generated += 1
     evaluated = evaluate_yesterday(conn)
     return {"pairs_forecast": generated, "pairs_skipped": skipped,
+            "pairs_gated": gated,
             "evaluations_yesterday": evaluated, "generated_at": now.isoformat()}
