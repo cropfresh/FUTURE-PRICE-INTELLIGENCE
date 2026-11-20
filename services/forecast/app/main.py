@@ -1,0 +1,295 @@
+import datetime as dt
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+
+from app import config
+from app.db import connect
+from app.ingestion import datagov
+from app.ingestion import ncdex
+from app.forecasting import engine
+from app import recommend
+
+app = FastAPI(title="CropFresh Future Price Intelligence", version="0.2.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3100", "http://127.0.0.1:3100"],
+    allow_methods=["GET"],
+    allow_headers=["*"],
+)
+
+
+def _conn():
+    return connect()
+
+
+def httpx_client():
+    import httpx
+    return httpx.Client(headers=ncdex.HEADERS)
+
+
+@app.get("/api/v1/prices/current")
+def prices_current(
+    commodity: str | None = None,
+    state: str | None = None,
+    mandi: str | None = None,
+    limit: int = Query(50, le=500),
+    offset: int = 0,
+):
+    base = ("SELECT commodity, mandi, district, state, variety, grade, arrival_date, "
+            "min_price, max_price, modal_price FROM mandi_prices")
+    conds, params = [], []
+    if commodity:
+        conds.append("commodity = %s"); params.append(commodity)
+    if state:
+        conds.append("state = %s"); params.append(state)
+    if mandi:
+        conds.append("mandi = %s"); params.append(mandi)
+    where = (" WHERE " + " AND ".join(conds)) if conds else ""
+    with _conn() as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT max(arrival_date) FROM mandi_prices{where}", params)
+        arrival = cur.fetchone()[0]
+        if arrival is None:
+            return {"as_of": None, "results": []}
+        cur.execute(
+            f"{base} WHERE arrival_date = %s{(' AND ' + ' AND '.join(conds)) if conds else ''} "
+            "ORDER BY mandi, commodity LIMIT %s OFFSET %s",
+            [arrival] + params + [limit, offset],
+        )
+        cols = [d.name for d in cur.description]
+        results = [dict(zip(cols, r)) for r in cur.fetchall()]
+    for r in results:
+        r["arrival_date"] = r["arrival_date"].isoformat()
+    return {"as_of": arrival.isoformat(), "results": results}
+
+
+@app.get("/api/v1/prices/history")
+def prices_history(
+    commodity: str,
+    mandi: str,
+    from_: str = Query(alias="from"),
+    to: str = Query(...),
+):
+    try:
+        d_from = dt.date.fromisoformat(from_)
+        d_to = dt.date.fromisoformat(to)
+    except ValueError:
+        raise HTTPException(422, "VALIDATION_ERROR: dates must be YYYY-MM-DD")
+    if (d_to - d_from).days > 366:
+        raise HTTPException(422, "VALIDATION_ERROR: range > 366 days")
+    with _conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT arrival_date, min_price, max_price, modal_price
+               FROM mandi_prices
+               WHERE commodity = %s AND mandi = %s AND arrival_date BETWEEN %s AND %s
+               ORDER BY arrival_date""",
+            (commodity, mandi, d_from, d_to),
+        )
+        series = [
+            {"arrival_date": r[0].isoformat(), "min_price": r[1],
+             "max_price": r[2], "modal_price": r[3]}
+            for r in cur.fetchall()
+        ]
+    return {"commodity": commodity, "mandi": mandi, "series": series}
+
+
+@app.get("/api/v1/forecasts")
+def forecasts(commodity: str, mandi: str, days: int = Query(default=14, le=30)):
+    with _conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT forecast_for_date, horizon_days, forecast_price, ci_low, ci_high,
+                      model, historical_accuracy, generated_at, stale
+               FROM price_forecasts
+               WHERE commodity = %s AND mandi = %s
+                 AND generated_at = (SELECT max(generated_at) FROM price_forecasts
+                                     WHERE commodity = %s AND mandi = %s)
+               ORDER BY forecast_for_date
+               LIMIT %s""",
+            (commodity, mandi, commodity, mandi, days),
+        )
+        rows = cur.fetchall()
+    if not rows:
+        raise HTTPException(404, "NOT_FOUND: no forecast exists for this commodity-mandi pair")
+    fc = [
+        {"forecast_for_date": r[0].isoformat(), "horizon_days": r[1],
+         "forecast_price": r[2], "ci_low": r[3], "ci_high": r[4],
+         "model": r[5], "historical_accuracy": r[6]}
+        for r in rows
+    ]
+    generated_at, stale = rows[0][7], rows[0][8]
+    # The source feed has gaps (e.g. archive ends 2026-04); a batch anchored to
+    # an older series still tells the truth about where that series was heading,
+    # but must never be presented as current. Flag rather than 404.
+    if max(r[0] for r in rows) < dt.date.today():
+        stale = True
+    return {
+        "commodity": commodity, "mandi": mandi,
+        "generated_at": generated_at.isoformat(), "stale": stale,
+        "forecasts": fc,
+    }
+
+
+@app.get("/api/v1/futures")
+def futures(commodity: str):
+    with _conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT contract_expiry, price, trade_date FROM futures_prices
+               WHERE commodity = UPPER(%s) AND contract_expiry >= CURRENT_DATE
+               ORDER BY contract_expiry""",
+            (commodity,),
+        )
+        rows = cur.fetchall()
+    if not rows:
+        raise HTTPException(404, "NOT_FOUND: no futures data for this commodity")
+    return {
+        "commodity": commodity.upper(), "exchange": "NCDEX",
+        "trade_date": rows[0][2].isoformat(),
+        "contracts": [
+            {"contract_expiry": r[0].isoformat(), "price": r[1]} for r in rows
+        ],
+    }
+
+
+@app.get("/api/v1/forecasts/accuracy")
+def accuracy(commodity: str):
+    conn = _conn()
+    try:
+        mape = engine.mape_for_commodity(conn, commodity)
+    finally:
+        conn.close()
+    if mape is None:
+        return {"commodity": commodity, "mape_last_30d": None, "per_mandi": []}
+    with _conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT mandi, avg(abs_error / NULLIF(actual_price, 0))
+               FROM forecast_evaluations
+               WHERE commodity = %s AND evaluated_at >= now() - interval '30 days'
+               GROUP BY mandi""",
+            (commodity,),
+        )
+        per_mandi = [{"mandi": m, "mape": float(v)} for m, v in cur.fetchall()]
+    return {"commodity": commodity, "mape_last_30d": round(mape, 4), "per_mandi": per_mandi}
+
+
+@app.get("/api/v1/best-price")
+def best_price(
+    commodity: str,
+    limit: int = Query(default=10, le=50),
+    lat: float | None = Query(default=None, ge=-90, le=90),
+    lon: float | None = Query(default=None, ge=-180, le=180),
+    transport_rate: float = Query(default=1.0, ge=0, le=100),
+    variety: str | None = None,
+):
+    """Rank mandis for a commodity. With lat/lon (the customer's village),
+    ranking switches to net realisation: price minus estimated transport."""
+    conn = _conn()
+    origin = (lat, lon) if lat is not None and lon is not None else None
+    try:
+        result = recommend.recommend(conn, commodity, limit, origin=origin,
+                                     transport_rate=transport_rate, variety=variety)
+    finally:
+        conn.close()
+    if result["as_of"] is None:
+        raise HTTPException(404, f"NOT_FOUND: no mandi prices for commodity '{commodity}'")
+    return result
+
+
+@app.get("/api/v1/recommendations/hit-rate")
+def recommendation_hit_rate(commodity: str, days: int = Query(default=30, le=180)):
+    """Score logged recommendations: did the market we ranked #1 yesterday stay
+    in today's top 3 on cleaned prices? Per-day and overall hit rate."""
+    conn = _conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """WITH top1 AS (
+                       SELECT as_of, mandi FROM recommendation_log
+                       WHERE commodity = %s AND rank = 1
+                         AND as_of >= (SELECT max(as_of) FROM recommendation_log
+                                       WHERE commodity = %s) - %s
+                   )
+                   SELECT t.as_of, t.mandi,
+                          (SELECT rank FROM recommendation_log r
+                           WHERE r.commodity = %s AND r.as_of = t.as_of + 1
+                             AND r.mandi = t.mandi) AS rank_next_day
+                   FROM top1 t ORDER BY t.as_of DESC""",
+                (commodity, commodity, days, commodity),
+            )
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+    scored = [(d, m, r) for d, m, r in rows if r is not None]
+    hits = sum(1 for _, _, r in scored if r <= 3)
+    return {
+        "commodity": commodity,
+        "window_days": days,
+        "days_scored": len(scored),
+        "hit_rate_top3": round(hits / len(scored), 3) if scored else None,
+        "detail": [{"as_of": d.isoformat(), "ranked_mandi": m,
+                    "rank_next_day": r} for d, m, r in scored[:30]],
+        "note": "Hit rate needs recommendations logged on consecutive days.",
+    }
+
+
+@app.get("/api/v1/commodities")
+def commodities_list():
+    with _conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT commodity, count(DISTINCT mandi) AS markets, max(arrival_date) AS as_of
+               FROM mandi_prices GROUP BY commodity ORDER BY commodity"""
+        )
+        rows = cur.fetchall()
+    return {"commodities": [
+        {"commodity": c, "markets": m, "as_of": a.isoformat()} for c, m, a in rows
+    ]}
+
+
+@app.get("/admin/health")
+def health():
+    try:
+        with _conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT max(arrival_date), count(*) FROM mandi_prices")
+            latest, total = cur.fetchone()
+            cur.execute("SELECT max(trade_date), count(*) FROM futures_prices")
+            f_latest, f_total = cur.fetchone()
+        db = {
+            "ok": True,
+            "mandi_prices": {"latest_arrival_date": latest and latest.isoformat(), "rows": total},
+            "futures_prices": {"latest_trade_date": f_latest and f_latest.isoformat(), "rows": f_total},
+        }
+    except Exception as e:  # pragma: no cover - surfaced for ops
+        db = {"ok": False, "error": str(e)}
+    return {"status": "ok", "time": dt.datetime.now().isoformat(), "db": db}
+
+
+@app.post("/admin/ingest/mandi")
+def trigger_mandi_ingest(max_pages: int | None = None):
+    conn = _conn()
+    try:
+        return datagov.ingest(api_key=config.DATA_GOV_API_KEY, conn=conn, max_pages=max_pages)
+    finally:
+        conn.close()
+
+
+@app.post("/admin/ingest/ncdex")
+def trigger_ncdex_ingest(days: int = 1):
+    conn = _conn()
+    try:
+        stored = 0
+        with httpx_client() as client:
+            for i in range(days):
+                d = dt.date.today() - dt.timedelta(days=i + 1)
+                stored += ncdex.ingest_day(conn, d, client)
+        return {"days": days, "rows_stored": stored}
+    finally:
+        conn.close()
+
+
+@app.post("/admin/forecast/run")
+def trigger_forecast_run():
+    conn = _conn()
+    try:
+        return engine.run_daily(conn)
+    finally:
+        conn.close()

@@ -1,0 +1,22 @@
+# python venvs
+.venv/
+venv/
+__pycache__/
+# next.js
+services/dashboard/.next/
+services/dashboard/node_modules/
+# env
+.env
+# local logs
+*.log
+
+# Added for baseline
+*.pyc
+node_modules/
+.env.local
+*.pem
+**/pgdata/
+**/data/
+services/forecast/downloads/
+dist/
+build/

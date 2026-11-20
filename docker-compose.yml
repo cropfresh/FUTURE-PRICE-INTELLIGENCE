@@ -1,0 +1,42 @@
+# CropFresh — Future Price Intelligence (Phase 0/1: db, redis, api)
+# Local database runs here as a TimescaleDB container; there is no Supabase.
+# Run with Podman:  podman compose -f docker-compose.yml up -d
+services:
+  db:
+    image: timescale/timescaledb:latest-pg16
+    environment:
+      POSTGRES_USER: cropfresh
+      POSTGRES_PASSWORD: cropfresh-dev-only
+      POSTGRES_DB: market_intel
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cropfresh -d market_intel"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  api:
+    build: ./services/forecast
+    environment:
+      DATABASE_URL: postgres://cropfresh:cropfresh-dev-only@db:5432/market_intel
+      REDIS_URL: redis://redis:6379/0
+      DATA_GOV_API_KEY: ${DATA_GOV_API_KEY}
+      INGEST_STATES: "Karnataka,Andhra Pradesh,Tamil Nadu"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+volumes:
+  pgdata: {}

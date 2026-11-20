@@ -1,0 +1,8 @@
+fastapi==0.115.*
+uvicorn[standard]==0.32.*
+psycopg[binary]==3.2.*
+httpx==0.28.*
+numpy>=1.26
+statsmodels>=0.14
+lightgbm>=4.3
+scikit-learn>=1.4
