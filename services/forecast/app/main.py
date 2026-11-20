@@ -51,6 +51,57 @@ def require_admin(x_admin_token: str | None = Security(_admin_token_header)) -> 
         )
 
 
+@app.get("/api/v1/geo/cascade")
+def geo_cascade(state: str | None = None, district: str | None = None):
+    """State → District → City/Mandi cascade for the FPI-002 location picker.
+
+    Reads mandi_geo only. One level is populated per call:
+      no params        → states
+      state            → districts of that state
+      state + district → mandis (cities) of that district
+    Unknown state or district → 404 with the standard error shape.
+    """
+    with _conn() as conn, conn.cursor() as cur:
+        if state is None and district is None:
+            cur.execute(
+                """SELECT state, count(*) FROM mandi_geo
+                   WHERE state IS NOT NULL AND state <> ''
+                   GROUP BY state ORDER BY state"""
+            )
+            return {"states": [{"state": r[0], "mandis": r[1]} for r in cur.fetchall()],
+                    "districts": [], "mandis": []}
+
+        if district is None:
+            cur.execute("SELECT 1 FROM mandi_geo WHERE state = %s LIMIT 1", [state])
+            if cur.fetchone() is None:
+                raise HTTPException(404, f"NOT_FOUND: state '{state}' is not in mandi_geo")
+            cur.execute(
+                """SELECT district, count(*) FROM mandi_geo
+                   WHERE state = %s AND district IS NOT NULL AND district <> ''
+                   GROUP BY district ORDER BY district""",
+                [state],
+            )
+            return {"states": [], "districts": [{"district": r[0], "mandis": r[1]} for r in cur.fetchall()],
+                    "mandis": []}
+
+        cur.execute("SELECT 1 FROM mandi_geo WHERE state = %s LIMIT 1", [state])
+        if cur.fetchone() is None:
+            raise HTTPException(404, f"NOT_FOUND: state '{state}' is not in mandi_geo")
+        cur.execute(
+            """SELECT mandi, lat, lon FROM mandi_geo
+               WHERE state = %s AND district = %s
+                 AND mandi IS NOT NULL AND mandi <> ''
+               ORDER BY mandi""",
+            [state, district],
+        )
+        mandis = [{"mandi": r[0], "lat": r[1], "lon": r[2]} for r in cur.fetchall()]
+        if not mandis:
+            raise HTTPException(
+                404, f"NOT_FOUND: district '{district}' not found under state '{state}'"
+            )
+        return {"states": [], "districts": [], "mandis": mandis}
+
+
 @app.get("/api/v1/prices/current")
 def prices_current(
     commodity: str | None = None,
