@@ -3,8 +3,10 @@
 **Project:** CropFresh Agritech Pvt Ltd
 **Module:** Market Intelligence
 **Version:** 1.0 (FastAPI, auto OpenAPI at `/docs`)
-**Date:** 2026-11-19
-**STATUS:** APPROVED (documents only — no code written yet)
+**Date:** 2026-11-20
+**STATUS:** APPROVED - implemented (see 05-TICKET-FPI-001.md, STATUS: IN PROGRESS)
+**LAST UPDATED:** 2026-11-20
+**STATUS EVIDENCE:** 2026-11-20 — admin token auth implemented and tested: 6/6 tests pass in `services/forecast/tests/test_admin_auth.py` (`unittest -v`, exit 0). All mutating `/admin/*` endpoints require the `X-Admin-Token` header matching `ADMIN_API_TOKEN`; missing/invalid token → 401; unset token env → 503 (fail closed). `/admin/health` stays public (aggregate counts only).
 
 ---
 
@@ -79,19 +81,68 @@ GET /api/v1/forecasts/accuracy?commodity=onion
 ```
 Response 200: `{ "commodity": "onion", "mape_last_30d": 0.09, "per_mandi": [ { "mandi": "Hubli", "mape": 0.08 } ] }`
 
+### 1.6 Best-price recommendation
+```
+GET /api/v1/best-price?commodity=onion&lat=15.36&lon=75.12&transport_rate=12&variety=local&limit=10
+```
+Ranks mandis for a commodity. Without `lat`/`lon` it ranks by modal price; with them
+(the customer's village), ranking switches to **net realisation**: price minus estimated
+transport at `transport_rate` ₹/quintal/km.
+
+Query params: `commodity` (required), `limit` (default 10, max 50), `lat` (−90..90),
+`lon` (−180..180), `transport_rate` (default 1.0, 0..100), `variety` (optional).
+
+Response 200: ranked list with `mandi`, `rank_price`, `net_realisation` (when origin given),
+`as_of` (latest arrival date used). 404 when no mandi prices exist for the commodity.
+
+### 1.7 Recommendation hit-rate
+```
+GET /api/v1/recommendations/hit-rate?commodity=onion&days=30
+```
+Scores logged recommendations: did the mandi we ranked #1 on `as_of` stay in the top 3 on
+`as_of + 1`? `days` window (default 30, max 180).
+
+Response 200: `{ "commodity", "window_days", "days_scored", "hit_rate_top3", "detail": [ { "as_of", "ranked_mandi", "rank_next_day" } ], "note" }`.
+`hit_rate_top3` is `null` until recommendations are logged on consecutive days.
+
+### 1.8 Commodities covered
+```
+GET /api/v1/commodities
+```
+Response 200: `{ "commodities": [ { "commodity", "markets", "as_of" } ] }` — every commodity
+in `mandi_prices`, its distinct mandi count, and its latest `arrival_date`.
+
 ## 2. Conventions
 
 | Topic | Rule |
 |---|---|
 | Versioning | Path prefix `/api/v1/` |
 | Errors | `{"error": {"code", "message"}}`; codes: `VALIDATION_ERROR` 422, `NOT_FOUND` 404, `UPSTREAM_UNAVAILABLE` 503 |
-| Auth | Module-internal for v1; token auth added when mounted behind the CropFresh platform backend |
+| Auth | Public `/api/v1/*` reads are module-internal for v1; mutating `/admin/*` endpoints require the `X-Admin-Token` header (see §3) |
 | Cache | Redis in front of 1.1, 1.3, 1.4 (TTLs in data model doc) |
 | Pagination | `limit`/`offset` on list endpoints, default 50, max 500 |
 | Idempotency | Ingestion upserts keyed on natural keys (see data model unique indexes) — safe to re-run |
 
-## 3. Admin endpoints (out of user-facing contract)
+## 3. Admin endpoints
 
-- `POST /admin/ingest/mandi` — trigger mandi-daily manually (retry path)
-- `POST /admin/amic/bulletin` — upload AMIC PDF (multipart)
-- `GET /admin/health` — service + last successful job timestamps
+All mutating `/admin/*` endpoints require **admin token authentication**:
+
+- Send the token as the header `X-Admin-Token: <value>`.
+- The server compares it against the `ADMIN_API_TOKEN` environment variable
+  (constant-time comparison; the token is never logged or echoed in errors).
+- **Missing or invalid token → `401`** with body
+  `{"detail": "UNAUTHORIZED: missing or invalid admin token"}` and a
+  `WWW-Authenticate: X-Admin-Token` header.
+- **`ADMIN_API_TOKEN` unset or empty on the server → `503`** with
+  `ADMIN_UNCONFIGURED` — the endpoints fail closed, never open.
+- `GET /admin/health` remains public: it returns only aggregate counts and
+  latest dates, no secrets, no token material.
+
+Endpoints:
+
+- `POST /admin/ingest/mandi` — trigger mandi-daily manually (retry path); optional `max_pages` — **auth required**
+- `POST /admin/ingest/ncdex?days=1` — backfill NCDEX bhavcopy for the last `days` days (default 1); returns `{ "days", "rows_stored" }` — **auth required**
+- `POST /admin/forecast/run` — trigger the daily forecast run (`engine.run_daily`) — **auth required**
+- `POST /admin/amic/bulletin?published_period=&crops_covered=` — upload AMIC PDF (multipart; `crops_covered` comma-separated). Stores the file (local disk via `AMIC_STORAGE_DIR`, MinIO/S3 swap-in later keeps the same `s3_key`) and the metadata row in `amic_bulletins`. Returns `{ "bulletin_id", "s3_key", "published_period", "crops_covered", "uploaded_at" }`. — **auth required**
+- `POST /admin/amic/forecast` — manual keying of verified AMIC seasonal forecasts (PDF auto-parsing deferred): body `{ bulletin_id, commodity, mandi, forecasts: [{ forecast_for_date, horizon_days, forecast_price, ci_low?, ci_high?, historical_accuracy? }] }`. The commodity must be in the bulletin's `crops_covered` (else 422); rows land in `price_forecasts` with `model='angrau-amic'` and the bulletin's `published_period` as `model_version`; re-keying the same bulletin/pair/date is idempotent (rows counted in `rows_skipped_duplicate`). — **auth required**
+- `GET /admin/health` — service + last successful job timestamps — **public**

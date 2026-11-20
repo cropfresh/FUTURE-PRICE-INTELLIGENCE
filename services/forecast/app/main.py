@@ -1,7 +1,9 @@
 import datetime as dt
+import secrets
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Security, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import APIKeyHeader
 
 from app import config
 from app.db import connect
@@ -9,6 +11,7 @@ from app.ingestion import datagov
 from app.ingestion import ncdex
 from app.forecasting import engine
 from app import recommend
+from app import amic
 
 app = FastAPI(title="CropFresh Future Price Intelligence", version="0.2.0")
 
@@ -27,6 +30,25 @@ def _conn():
 def httpx_client():
     import httpx
     return httpx.Client(headers=ncdex.HEADERS)
+
+
+_admin_token_header = APIKeyHeader(
+    name="X-Admin-Token", auto_error=False, description="Admin token (X-Admin-Token header)"
+)
+
+
+def require_admin(x_admin_token: str | None = Security(_admin_token_header)) -> None:
+    """Guard for mutating /admin/* endpoints. Never echoes or logs the token."""
+    token = config.ADMIN_API_TOKEN
+    if not token:
+        # Fail closed: an unconfigured server must not run open admin writes.
+        raise HTTPException(503, "ADMIN_UNCONFIGURED: ADMIN_API_TOKEN is not set")
+    if not x_admin_token or not secrets.compare_digest(x_admin_token, token):
+        raise HTTPException(
+            401,
+            "UNAUTHORIZED: missing or invalid admin token",
+            headers={"WWW-Authenticate": "X-Admin-Token"},
+        )
 
 
 @app.get("/api/v1/prices/current")
@@ -263,7 +285,7 @@ def health():
     return {"status": "ok", "time": dt.datetime.now().isoformat(), "db": db}
 
 
-@app.post("/admin/ingest/mandi")
+@app.post("/admin/ingest/mandi", dependencies=[Depends(require_admin)])
 def trigger_mandi_ingest(max_pages: int | None = None):
     conn = _conn()
     try:
@@ -272,7 +294,7 @@ def trigger_mandi_ingest(max_pages: int | None = None):
         conn.close()
 
 
-@app.post("/admin/ingest/ncdex")
+@app.post("/admin/ingest/ncdex", dependencies=[Depends(require_admin)])
 def trigger_ncdex_ingest(days: int = 1):
     conn = _conn()
     try:
@@ -286,7 +308,37 @@ def trigger_ncdex_ingest(days: int = 1):
         conn.close()
 
 
-@app.post("/admin/forecast/run")
+@app.post("/admin/amic/bulletin", dependencies=[Depends(require_admin)])
+async def upload_amic_bulletin(
+    file: UploadFile,
+    published_period: str = Query(...),
+    crops_covered: str = Query(..., description="comma-separated crop names"),
+    uploaded_by: str | None = None,
+):
+    pdf_bytes = await file.read()
+    conn = _conn()
+    try:
+        return amic.store_bulletin(
+            conn, pdf_bytes, published_period,
+            [c.strip() for c in crops_covered.split(",") if c.strip()],
+            uploaded_by,
+        )
+    finally:
+        conn.close()
+
+
+@app.post("/admin/amic/forecast", dependencies=[Depends(require_admin)])
+def key_amic_forecasts(req: amic.KeyingRequest):
+    """Manual keying of verified AMIC seasonal forecasts (PDF parsing is out
+    of MVP). Rows land in price_forecasts with model='angrau-amic'."""
+    conn = _conn()
+    try:
+        return amic.key_forecasts(conn, req)
+    finally:
+        conn.close()
+
+
+@app.post("/admin/forecast/run", dependencies=[Depends(require_admin)])
 def trigger_forecast_run():
     conn = _conn()
     try:
