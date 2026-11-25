@@ -4,7 +4,9 @@
 **Module:** Market Intelligence
 **Version:** 1.0
 **Date:** 2026-11-19
-**STATUS:** APPROVED (documents only — no code written yet)
+**STATUS:** APPROVED - implemented (see 05-TICKET-FPI-001.md, STATUS: IN PROGRESS; FPI-003 hosting/alerting changes below, 07-TICKET-FPI-003.md)
+**LAST UPDATED:** 2026-11-25
+**STATUS EVIDENCE:** 2026-11-25 — compose defines six services (`db`, `redis`, `minio`, `api`, `scheduler`, `dashboard`), all `restart: unless-stopped`; the scheduler runs `scripts/scheduler.py` from the API image at 06:30 IST; failures/alerts flow to `job_alerts` and `GET /admin/health` (`coverage`, `recent_alerts`); `scripts/backup.sh` does pg_dump → gzip with 14-dump retention. Verified in `docker-compose.yml` + FPI-003 tests.
 
 ---
 
@@ -40,6 +42,7 @@ ANGRAU AMIC PDFs ──────┼─►│           │                └
 - **mandi-daily**: fetch data.gov.in resource `9ef84268-...` once per day → upsert into TimescaleDB hypertable; dedup on `(commodity, mandi, arrival_date)`; each row keeps `arrival_date` so the UI can label data as "as reported on <date>". Verified live 2026-11-19; API ignores `limit` (~10 rec/page), read-timeouts Python's default UA (curl-style UA required), 429 backoff built in.
 - **ncdex-eod**: **verified working route (2026-11-19)** — `GET https://www.ncdex.com/markets/bhavcopy?file_type_both=final&type_both=bhavcopy&bhavcopy_for=both&filedate_both=<YYYY-MM-DD>&format_both=csv_file` returns a zip with `FO_<DDMMYY>_FINAL.csv` (FUTCOM rows: symbol, expiry MM/DD/YYYY, closing price in RS/QUINTAL). Download EOD → parse FUTCOM rows → upsert into `futures_prices`.
 - **amic-manual**: operator uploads AMIC PDF bulletins to object storage; a parser (or manual keying for v1) stores forecast rows tagged `source=ANGRAU-AMIC`.
+- **Health/alerting (FPI-003)**: ingest/job failures and coverage problems (feed stale, date gaps, mandi-name spelling splits) write `job_alerts` rows (`app/health.py`, `scripts/alert.py`, `scripts/data_health.py`) and surface at `GET /admin/health`; the daily shell wrapper (`run_daily.sh`) logs outside `/tmp` and exits non-zero on failure so the scheduler's restart policy kicks in.
 
 ### 2.2 Forecast jobs
 - Per `(commodity, mandi)` series: select model — SARIMA/ETS baseline first, LightGBM with lags/calendar/weather features when history is sufficient.
@@ -55,10 +58,11 @@ Reads only from the API. Pages: price history + current prices, forecast with co
 ## 3. Data flow (forecast lifecycle)
 
 1. 06:00 IST — `mandi-daily` ingests yesterday's reported prices.
-2. 06:30 IST — `forecast-daily` regenerates forecasts up to +30 days; stores with CI + accuracy.
+2. 06:30 IST — `forecast-daily` regenerates forecasts up to +30 days; stores with CI + accuracy. **FPI-003:** forecasts may fall (no non-decreasing clamp); only pairs with a held-out backtest MAPE ≤ `GATE_MAPE` (12%) are generated — `run_daily` skips untested pairs unless `FPI_SERVE_UNGATED=1`.
 3. 06:40 IST — evaluation job records MAE/MAPE per model/commodity in MLflow; latest accuracy is surfaced via API.
 4. EOD — `ncdex-eod` updates futures strip.
 5. On demand — dashboard reads current + forecast data; cache TTL: current prices 1h, forecasts 6h.
+6. **FPI-003 hosting:** the daily sequence (backfill → `daily_job.py` → retention → data-health) runs inside the compose `scheduler` service (same image as the API) at `FPI_RUN_HOUR_IST` (default 06:30 IST), not on a laptop cron; `scripts/backup.sh` covers DB backups.
 
 ## 4. Non-functional
 
@@ -66,6 +70,6 @@ Reads only from the API. Pages: price history + current prices, forecast with co
 |---|---|
 | Data freshness | Never present reported prices as live; always show `arrival_date` |
 | Low bandwidth | Forecast responses capped at 30-day horizon; no client-side model |
-| Failure mode | If ingestion or forecast job fails, API serves last known forecast flagged `stale: true` with its date — never silently hides data |
+| Failure mode | If ingestion or forecast job fails, API serves last known forecast flagged `stale: true` with its date — never silently hides data. FPI-003: job failures and data gaps additionally land in `job_alerts` + `/admin/health`, and pairs without held-out backtest evidence are hidden (fail-closed) rather than served ungated. |
 | Secrets | data.gov.in API key via environment variable / Vault, never in code |
 | Scale | Single service, single Postgres; split only when platform backend needs it |

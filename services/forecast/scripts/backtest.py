@@ -23,6 +23,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app.config import DATABASE_URL  # noqa: E402
 from app.db import connect  # noqa: E402
 
+from app.forecasting.engine import GATE_MAPE, _ensemble, _lightgbm  # noqa: E402
+
 HORIZON = 7
 MA_WINDOW = 14
 MIN_TRAIN = 30
@@ -55,24 +57,34 @@ def holt_winters(prices, horizon):
 
 
 def lightgbm(prices, horizon, last_date=None):
-    try:
-        from app.forecasting.engine import _lightgbm
-    except Exception:
-        return None
     if last_date is None:
         return None
     return _lightgbm(np.asarray(prices, dtype=float), horizon, last_date)
 
 
+def ensemble(prices, horizon):
+    return _ensemble(np.asarray(prices, dtype=float), horizon)
+
+
 MODELS = {"seasonal_naive": seasonal_naive, "moving_avg": moving_avg,
-          "holt_winters": holt_winters, "lightgbm": lightgbm}
+          "holt_winters": holt_winters, "lightgbm": lightgbm,
+          "ensemble": ensemble}
 
 
 def backtest_series(dates, prices, folds):
     """dates: ascending list of date-like; prices: np.array of float.
-    Returns (best_model, mape, {model: mape}, folds_used, n_obs)."""
+    Returns (best_model, selection_mape, {model: mape}, folds_used, n_obs,
+    holdout_mape, naive_mape), or None when no fold is scoreable.
+
+    FPI-003: best_model/selection_mape are chosen on the selection folds
+    (every fold except the most recent). The most recent fold is HELD OUT
+    from selection: holdout_mape is the chosen model's MAPE there and
+    naive_mape is the seasonal-naive MAPE on the same fold, so the gate
+    compares the model against a real baseline on data it never saw."""
     n = len(prices)    # Last fold's test end is n; earlier folds step back by HORIZON.
     per_model = {m: [] for m in MODELS}
+    last_fold_mapes = {}   # per-model MAPE on the most recent scored fold
+    last_fold_cut = None
     folds_used = 0
     for f in range(folds):
         cut = n - (f + 1) * HORIZON
@@ -82,6 +94,7 @@ def backtest_series(dates, prices, folds):
         if len(test) < HORIZON or test.min() <= 0:
             continue
         folds_used += 1
+        fold_mape = {}
         for name, fn in MODELS.items():
             last_date = dates[cut - 1]
             try:
@@ -92,13 +105,26 @@ def backtest_series(dates, prices, folds):
                 continue
             ape = np.abs(test - fc) / test
             per_model[name].append(float(ape.mean()))
+            fold_mape[name] = float(ape.mean())
+        if fold_mape:
+            last_fold_mapes = fold_mape
+            last_fold_cut = cut
     if folds_used == 0:
         return None
     summary = {m: float(np.mean(v)) for m, v in per_model.items() if v}
     if not summary:
         return None
     best = min(summary, key=summary.get)
-    return best, summary[best], summary, folds_used, n
+    holdout_mape = naive_mape = None
+    if last_fold_mapes and best in last_fold_mapes:
+        holdout_mape = last_fold_mapes[best]
+        cut = last_fold_cut
+        test = prices[cut:cut + HORIZON]
+        train7 = prices[cut - 7:cut]
+        if len(train7) == 7 and test.min() > 0:
+            fc = np.resize(train7, HORIZON).astype(float)
+            naive_mape = float((np.abs(test - fc) / test).mean())
+    return best, summary[best], summary, folds_used, n, holdout_mape, naive_mape
 
 
 def run(commodity: str | None, top: int, folds: int) -> dict:
@@ -118,7 +144,7 @@ def run(commodity: str | None, top: int, folds: int) -> dict:
                 (top,),
             )
         pairs = cur.fetchall()
-        tested = no_history = 0
+        tested = no_history = gate_passing = 0
         for c, m, n_obs in pairs:
             cur.execute(
                 """SELECT arrival_date, min(modal_price)::float FROM mandi_prices
@@ -135,22 +161,29 @@ def run(commodity: str | None, top: int, folds: int) -> dict:
             if result is None:
                 no_history += 1
                 continue
-            best, mape, summary, folds_used, n = result
+            best, mape, summary, folds_used, n, holdout_mape, naive_mape = result
             cur.execute(
                 """INSERT INTO model_selection
-                       (commodity, mandi, best_model, mape, per_model, folds, n_obs)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s)
+                       (commodity, mandi, best_model, mape, holdout_mape,
+                        naive_mape, per_model, folds, n_obs)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (commodity, mandi) DO UPDATE SET
                      best_model = EXCLUDED.best_model, mape = EXCLUDED.mape,
+                     holdout_mape = EXCLUDED.holdout_mape,
+                     naive_mape = EXCLUDED.naive_mape,
                      per_model = EXCLUDED.per_model, folds = EXCLUDED.folds,
                      n_obs = EXCLUDED.n_obs, tested_at = now()""",
-                (c, m, best, round(mape, 6), json.dumps(
-                    {k: round(v, 6) for k, v in summary.items()}),
+                (c, m, best, round(mape, 6),
+                 None if holdout_mape is None else round(holdout_mape, 6),
+                 None if naive_mape is None else round(naive_mape, 6),
+                 json.dumps({k: round(v, 6) for k, v in summary.items()}),
                  folds_used, n),
             )
             tested += 1
+            if holdout_mape is not None and holdout_mape <= GATE_MAPE:
+                gate_passing += 1
     return {"pairs_considered": len(pairs), "series_tested": tested,
-            "series_skipped": no_history}
+            "series_skipped": no_history, "gate_passing": gate_passing}
 
 
 if __name__ == "__main__":

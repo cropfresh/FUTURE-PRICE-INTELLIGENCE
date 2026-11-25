@@ -4,7 +4,9 @@
 **Module:** Market Intelligence
 **Version:** 1.0
 **Date:** 2026-11-19
-**STATUS:** APPROVED (documents only — no code written yet)
+**STATUS:** APPROVED - implemented (FPI-002 Phases A–B; FPI-003 held-out gate columns + `job_alerts`, see 07-TICKET-FPI-003.md)
+**LAST UPDATED:** 2026-11-25
+**STATUS EVIDENCE:** 2026-11-25 — `db/init/003_recommendation_quality.sql` defines `model_selection.holdout_mape` / `naive_mape`; `db/init/004_gate_holdout.sql` (idempotent ALTER) and `005_job_alerts.sql` applied to a clean Postgres 18 and verified by the FPI-003 tests (`tests/test_phase_b.py::TestDataHealth` etc.).
 
 ---
 
@@ -75,7 +77,30 @@ Yesterday's forecast vs actual — closes the accuracy loop.
 | actual_price | numeric | modal price as reported |
 | abs_error | numeric | |
 | model | text | |
+| horizon_days | int | horizon of the evaluated forecast (default 7; FPI-002 B1) |
 | evaluated_at | timestamptz | |
+
+### 1.4a `horizon_selection` (FPI-002 B1)
+
+Per-(commodity, mandi, horizon-bucket) walk-forward accuracy, written by `scripts/backtest_horizons.py`. Powers crop-view confidence labels for horizons beyond 7 days. Buckets: `1-3`, `4-7`, `8-14`. 15–30 days stays "not yet measured" by design.
+
+| Column | Type | Notes |
+|---|---|---|
+| commodity | text | |
+| mandi | text | |
+| horizon_bucket | text | `1-3` / `4-7` / `8-14` |
+| best_model | text | lowest-MAPE model in the bucket |
+| mape | numeric | bucket MAPE of best_model |
+| per_model | jsonb | every model's bucket MAPE |
+| folds | int | walk-forward folds used |
+| n_obs | int | series length at test time |
+| tested_at | timestamptz | |
+
+Unique index: `(commodity, mandi, horizon_bucket)`.
+
+### 1.4b `price_forecasts_archive` (FPI-002 B2)
+
+Retention target for `price_forecasts` rows older than the keep-window (`scripts/retention.py`). Soft-delete: rows are moved here in one transaction, never bare-DELETEd; the API stops serving them once removed from `price_forecasts`. Same columns as `price_forecasts` minus the unique key, plus `archived_at timestamptz`.
 
 ### 1.5 `amic_bulletins` (metadata only; PDFs in object storage)
 
@@ -87,6 +112,82 @@ Yesterday's forecast vs actual — closes the accuracy loop.
 | crops_covered | text[] | max 11 AMIC crops |
 | uploaded_by | text | |
 | uploaded_at | timestamptz | |
+
+### 1.6 `commodities`
+Reference table of commodities seen in the feed (full coverage: KA/AP/TN).
+
+| Column | Type | Notes |
+|---|---|---|
+| commodity | text | PK, normalized name |
+| first_seen | date | default CURRENT_DATE |
+| last_seen | date | default CURRENT_DATE |
+
+### 1.7 `msp_prices`
+MSP reference prices — CACP official 2025-26 kharif/rabi recommendations (₹/quintal).
+Used by the best-price engine as a **floor reference**, not a market price. Source: cacp.gov.in.
+
+| Column | Type | Notes |
+|---|---|---|
+| commodity | varchar(120) | part of PK |
+| marketing_year | varchar(9) | part of PK, e.g. `2025-26` |
+| msp_inr_qtl | numeric | |
+| crop_season | varchar(10) | kharif / rabi / other |
+| source | varchar(40) | default `cacp` |
+
+### 1.8 `model_selection`
+Winning model per (commodity, mandi) series, chosen by the backtest harness
+(expanding-window CV, MAPE; backfilled by `services/forecast/scripts/backtest.py`).
+
+| Column | Type | Notes |
+|---|---|---|
+| commodity / mandi | text | composite PK |
+| best_model | text | |
+| mape | numeric | **selection-fold** MAPE (used to pick `best_model`; optimistic by construction) |
+| holdout_mape | numeric | FPI-003: chosen model's MAPE on the **held-out final fold** — this is what the 12% serving gate reads; NULL = untested |
+| naive_mape | numeric | FPI-003: seasonal-naive MAPE on the same held-out fold (baseline) |
+| per_model | jsonb | all tested models' scores |
+| folds / n_obs | int | backtest setup |
+| tested_at | timestamptz | |
+
+### 1.10 `job_alerts` (FPI-003)
+Failure/health rows written by the daily job, `scripts/alert.py` and the
+data-health checks; surfaced at `GET /admin/health` → `recent_alerts`.
+
+| Column | Type | Notes |
+|---|---|---|
+| id | bigint identity | PK |
+| job | text | e.g. `daily_job`, `data_health`, `unit_test` |
+| severity | text | `error` / `warning` |
+| message / context | text / jsonb | human message + structured snapshot |
+| created_at | timestamptz | indexed DESC |
+
+
+### 1.9 `mandi_geo`
+District-centroid coordinates per mandi, for transport-cost ranking.
+
+| Column | Type | Notes |
+|---|---|---|
+| mandi | text | PK |
+| state / district | text | |
+| lat / lon | double precision | NOT NULL |
+| matched_on | text | `district` or `state-fallback` |
+| matched_at | timestamptz | |
+
+### 1.10 `recommendation_log`
+Daily snapshot of the ranked best-price recommendation, scored next day for hit-rate.
+
+| Column | Type | Notes |
+|---|---|---|
+| id | bigint | identity PK |
+| commodity | text | |
+| as_of | date | |
+| rank | int | |
+| mandi | text | |
+| rank_price | numeric | |
+| payload | jsonb | full ranked response |
+| logged_at | timestamptz | |
+
+Unique on `(commodity, as_of, mandi)`; indexed on `(commodity, as_of)`.
 
 ## 2. Redis keys
 

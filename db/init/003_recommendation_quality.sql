@@ -6,7 +6,9 @@ CREATE TABLE IF NOT EXISTS model_selection (
     commodity   text        NOT NULL,
     mandi       text        NOT NULL,
     best_model  text        NOT NULL,
-    mape        numeric     NOT NULL,
+    mape        numeric     NOT NULL,      -- selection-fold MAPE (used to pick best_model)
+    holdout_mape numeric,                  -- best model on the HELD-OUT final fold; NULL = untested
+    naive_mape  numeric,                   -- seasonal-naive MAPE on the same held-out fold
     per_model   jsonb       NOT NULL DEFAULT '{}',
     folds       int         NOT NULL,
     n_obs       int         NOT NULL,

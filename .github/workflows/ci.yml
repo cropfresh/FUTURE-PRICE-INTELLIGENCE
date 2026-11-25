@@ -1,0 +1,78 @@
+name: ci
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  forecast-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/forecast
+    services:
+      db:
+        image: timescale/timescaledb:latest-pg16
+        env:
+          POSTGRES_USER: cropfresh
+          POSTGRES_PASSWORD: cropfresh-ci-only
+          POSTGRES_DB: market_intel
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U cropfresh -d market_intel"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://cropfresh:cropfresh-ci-only@localhost:5433/market_intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/forecast/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Apply schema
+        run: |
+          for f in ../../db/init/*.sql; do
+            psql "$DATABASE_URL" -q -f "$f" -v ON_ERROR_STOP=1
+          done
+      - name: Unit tests
+        run: python -m unittest discover -s tests -t . -v
+
+  dashboard-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: services/dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  compose-and-dockerfile-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: YAML is parseable
+        run: python3 -c "import yaml,sys; yaml.safe_load(open('docker-compose.yml')); yaml.safe_load(open('.github/workflows/ci.yml'))"
+      - name: Compose config validates
+        run: |
+          POSTGRES_PASSWORD=x MINIO_ROOT_PASSWORD=x DATA_GOV_API_KEY=x ADMIN_API_TOKEN=x \
+            docker compose config >/dev/null
+      - name: Hadolint Dockerfiles
+        run: |
+          for f in services/forecast/Dockerfile services/dashboard/Dockerfile; do
+            docker run --rm -i hadolint/hadolint < "$f"
+          done

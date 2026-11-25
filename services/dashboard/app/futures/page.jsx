@@ -1,14 +1,28 @@
 import { apiGet, errorMessage, formatINR, formatDate } from "@/lib/api";
+import CommoditySelect from "@/components/CommoditySelect";
 
 export const dynamic = "force-dynamic";
 
 export default async function FuturesPage({ searchParams }) {
-  const commodity = (searchParams && searchParams.commodity) || "GUARSEED";
+  const params = (await searchParams) || {};
+
+  let commodities = [];
+  let listError = null;
+  try {
+    const list = await apiGet("/api/v1/commodities");
+    commodities = (list.commodities || []).map((c) => c.commodity);
+  } catch (e) {
+    listError = errorMessage(e);
+  }
+
+  const commodity = params.commodity || commodities[0] || "";
 
   let data = null;
-  let error = null;
+  let error = listError;
   try {
-    data = await apiGet(`/api/v1/futures?commodity=${encodeURIComponent(commodity)}`);
+    if (commodity) {
+      data = await apiGet(`/api/v1/futures?commodity=${encodeURIComponent(commodity)}`);
+    }
   } catch (e) {
     error = errorMessage(e);
   }
@@ -22,10 +36,13 @@ export default async function FuturesPage({ searchParams }) {
         Exchange-reported closing prices for the contract strip. {data ? `Trade date ${formatDate(data.trade_date)}.` : ""}
       </p>
 
+      {commodities.length > 0 && <CommoditySelect commodities={commodities} value={commodity} />}
+
       <div className="card">
         <h2>{data ? `${data.commodity} · ${data.exchange}` : "Futures"}</h2>
         {error && <p className="error">{error}</p>}
-        {!error && contracts.length === 0 && <p className="empty">No futures data for this commodity.</p>}
+        {!error && !data && <p className="empty">No commodity selected.</p>}
+        {!error && data && contracts.length === 0 && <p className="empty">No futures data for this commodity.</p>}
         {contracts.length > 0 && (
           <table>
             <thead>

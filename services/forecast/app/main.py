@@ -11,13 +11,14 @@ from app.ingestion import datagov
 from app.ingestion import ncdex
 from app.forecasting import engine
 from app import recommend
+from app import crop_view
 from app import amic
 
 app = FastAPI(title="CropFresh Future Price Intelligence", version="0.2.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3100", "http://127.0.0.1:3100"],
+    allow_origins=config.CORS_ORIGINS,
     allow_methods=["GET"],
     allow_headers=["*"],
 )
@@ -268,6 +269,46 @@ def best_price(
     return result
 
 
+@app.get("/api/v1/crop-view")
+def crop_view_endpoint(
+    commodity: str,
+    days: int = Query(default=7, ge=1, le=30),
+    lat: float | None = Query(default=None, ge=-90, le=90),
+    lon: float | None = Query(default=None, ge=-180, le=180),
+    mandi: str | None = None,
+    state: str | None = None,
+    district: str | None = None,
+    radius_km: int = Query(default=100, ge=1, le=500),
+    transport_rate: float = Query(default=1.0, ge=0, le=100),
+):
+    """Location-aware price + forecast view (FPI-002 phase C).
+
+    Either lat+lon (wins) or `mandi` names the origin; with neither, the
+    request falls back to a state/district-wide ranking. `days` slices the
+    stored forecast horizon; confidence labels come from real backtests only."""
+    if (lat is None) != (lon is None):
+        raise HTTPException(422, "VALIDATION_ERROR: lat and lon must be given together")
+    conn = _conn()
+    try:
+        # Commodity existence first: unknown commodity is 404 even when the
+        # caller also omitted a location (which is otherwise a 422).
+        with conn.cursor() as cur:
+            cur.execute("SELECT max(arrival_date) FROM mandi_prices WHERE commodity = %s",
+                        (commodity,))
+            if cur.fetchone()[0] is None:
+                raise HTTPException(
+                    404, f"NOT_FOUND: no mandi prices for commodity '{commodity}'")
+        if lat is None and lon is None and not mandi and not state and not district:
+            raise HTTPException(
+                422, "VALIDATION_ERROR: give lat+lon, a mandi, or a state/district filter")
+        return crop_view.crop_view(
+            conn, commodity, days=days, lat=lat, lon=lon, mandi=mandi,
+            state=state, district=district, radius_km=radius_km,
+            transport_rate=transport_rate)
+    finally:
+        conn.close()
+
+
 @app.get("/api/v1/recommendations/hit-rate")
 def recommendation_hit_rate(commodity: str, days: int = Query(default=30, le=180)):
     """Score logged recommendations: did the market we ranked #1 yesterday stay
@@ -326,10 +367,22 @@ def health():
             latest, total = cur.fetchone()
             cur.execute("SELECT max(trade_date), count(*) FROM futures_prices")
             f_latest, f_total = cur.fetchone()
+            # FPI-003: coverage quality + recent failure alerts, so an ingest
+            # outage is visible here without shell access to the server.
+            from app.health import data_health
+            coverage = data_health(conn)
+            cur.execute("""SELECT created_at, job, severity, message
+                           FROM job_alerts ORDER BY id DESC LIMIT 5""")
+            recent_alerts = [
+                {"at": c.isoformat(), "job": j, "severity": s, "message": m}
+                for c, j, s, m in cur.fetchall()
+            ]
         db = {
             "ok": True,
             "mandi_prices": {"latest_arrival_date": latest and latest.isoformat(), "rows": total},
             "futures_prices": {"latest_trade_date": f_latest and f_latest.isoformat(), "rows": f_total},
+            "coverage": coverage,
+            "recent_alerts": recent_alerts,
         }
     except Exception as e:  # pragma: no cover - surfaced for ops
         db = {"ok": False, "error": str(e)}

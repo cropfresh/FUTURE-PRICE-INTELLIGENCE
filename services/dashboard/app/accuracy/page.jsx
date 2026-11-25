@@ -1,14 +1,28 @@
 import { apiGet, errorMessage, formatDate } from "@/lib/api";
+import CommoditySelect from "@/components/CommoditySelect";
 
 export const dynamic = "force-dynamic";
 
 export default async function AccuracyPage({ searchParams }) {
-  const commodity = (searchParams && searchParams.commodity) || "onion";
+  const params = (await searchParams) || {};
+
+  let commodities = [];
+  let listError = null;
+  try {
+    const list = await apiGet("/api/v1/commodities");
+    commodities = (list.commodities || []).map((c) => c.commodity);
+  } catch (e) {
+    listError = errorMessage(e);
+  }
+
+  const commodity = params.commodity || commodities[0] || "";
 
   let data = null;
-  let error = null;
+  let error = listError;
   try {
-    data = await apiGet(`/api/v1/forecasts/accuracy?commodity=${encodeURIComponent(commodity)}`);
+    if (commodity) {
+      data = await apiGet(`/api/v1/forecasts/accuracy?commodity=${encodeURIComponent(commodity)}`);
+    }
   } catch (e) {
     error = errorMessage(e);
   }
@@ -24,8 +38,10 @@ export default async function AccuracyPage({ searchParams }) {
         last 30 days.
       </p>
 
+      {commodities.length > 0 && <CommoditySelect commodities={commodities} value={commodity} />}
+
       <div className="card">
-        <h2>{commodity.toUpperCase()} — all mandis</h2>
+        <h2>{(commodity || "—").toUpperCase()} — all mandis</h2>
         {error && <p className="error">{error}</p>}
         {!error && mape === null && (
           <p className="empty">

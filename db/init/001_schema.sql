@@ -74,7 +74,46 @@ CREATE TABLE IF NOT EXISTS forecast_evaluations (
     actual_price      numeric     NOT NULL,
     abs_error         numeric     NOT NULL,
     model             text        NOT NULL,
+    horizon_days      int         NOT NULL DEFAULT 7,
     evaluated_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_forecast_evaluations_horizon
+    ON forecast_evaluations (horizon_days);
+-- Existing deployments: CREATE TABLE IF NOT EXISTS does not add the column.
+ALTER TABLE forecast_evaluations ADD COLUMN IF NOT EXISTS horizon_days int NOT NULL DEFAULT 7;
+
+-- 4b. Per-horizon backtest results (FPI-002 phase B1): MAPE per horizon
+-- bucket so confidence labels beyond 7 days come from real measurements.
+CREATE TABLE IF NOT EXISTS horizon_selection (
+    commodity       text        NOT NULL,
+    mandi           text        NOT NULL,
+    horizon_bucket  text        NOT NULL,  -- '1-3' | '4-7' | '8-14'
+    best_model      text        NOT NULL,
+    mape            numeric     NOT NULL,
+    per_model       jsonb,
+    folds           int,
+    n_obs           int,
+    tested_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_horizon_selection
+    ON horizon_selection (commodity, mandi, horizon_bucket);
+
+-- 5c. Retention archive (FPI-002 phase B2): rows moved out of
+-- price_forecasts by scripts/retention.py — soft-delete, never bare DELETE.
+CREATE TABLE IF NOT EXISTS price_forecasts_archive (
+    commodity           text        NOT NULL,
+    mandi               text        NOT NULL,
+    forecast_for_date   date        NOT NULL,
+    horizon_days        int         NOT NULL,
+    forecast_price      numeric     NOT NULL,
+    ci_low              numeric,
+    ci_high             numeric,
+    model               text        NOT NULL,
+    model_version       text,
+    historical_accuracy numeric,
+    generated_at        timestamptz NOT NULL DEFAULT now(),
+    stale               boolean     NOT NULL DEFAULT false,
+    archived_at         timestamptz NOT NULL DEFAULT now()
 );
 
 -- 5. ANGRAU AMIC bulletins (PDFs live in object storage)
@@ -85,6 +124,17 @@ CREATE TABLE IF NOT EXISTS amic_bulletins (
     crops_covered    text[] NOT NULL DEFAULT '{}',
     uploaded_by      text,
     uploaded_at      timestamptz NOT NULL DEFAULT now()
+);
+
+-- 5b. AMIC manual keying ledger — one row per keyed forecast; makes
+-- re-keying a bulletin idempotent (no duplicate price_forecasts rows).
+CREATE TABLE IF NOT EXISTS amic_keyed_forecasts (
+    bulletin_id       uuid NOT NULL,
+    commodity         text NOT NULL,
+    mandi             text NOT NULL,
+    forecast_for_date date NOT NULL,
+    keyed_at          timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (bulletin_id, commodity, mandi, forecast_for_date)
 );
 
 -- TimescaleDB hypertables (only when the extension is available)

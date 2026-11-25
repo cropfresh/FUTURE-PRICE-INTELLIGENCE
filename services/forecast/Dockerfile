@@ -1,10 +1,32 @@
-FROM python:3.12-slim
+# CropFresh FPI API — multi-stage build.
+# Base pinned by tag; pin by digest when cutting a release
+# (docker images --digests, then FROM python:3.12-slim@sha256:...).
+FROM python:3.12-slim AS builder
 
 WORKDIR /srv
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
+FROM python:3.12-slim
+
+LABEL org.opencontainers.image.title="cropfresh-fpi-api" \
+      org.opencontainers.image.description="Future Price Intelligence API (FPI-003)"
+
+# Non-root: the API and the daily job never need privileges.
+RUN groupadd -r fpi && useradd -r -g fpi fpi
+
+WORKDIR /srv
+COPY --from=builder /install /usr/local
 COPY app/ ./app/
+# FPI-003: the daily job runs in this image too (scripts were missing before,
+# so the API container could not ingest or refresh forecasts).
+COPY scripts/ ./scripts/
+
+RUN mkdir -p logs backups && chown -R fpi:fpi /srv
+USER fpi
 
 EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=5 \
+  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/admin/health', timeout=4)"]
+
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

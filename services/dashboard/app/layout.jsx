@@ -19,6 +19,7 @@ export default function RootLayout({ children }) {
             <a href="/" className="brand">CropFresh <span>FPI</span></a>
             <nav className="nav">
               <a href="/">Prices</a>
+              <a href="/crop-view">Crop view</a>
               <a href="/best-price">Best price</a>
               <a href="/forecast">Forecast</a>
               <a href="/futures">Futures</a>

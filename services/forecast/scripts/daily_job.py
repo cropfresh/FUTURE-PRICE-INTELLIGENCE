@@ -8,10 +8,11 @@ Each day:
 
 Weekly (Mondays): refresh model_selection with a fresh backtest.
 
-Usage: /tmp/fpi-venv/bin/python scripts/daily_job.py [--pairs 300]
+Usage: python scripts/daily_job.py [--pairs 300]
 """
 import argparse
 import datetime as dt
+import logging
 import os
 import sys
 
@@ -19,8 +20,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app.db import connect  # noqa: E402
 from app.forecasting.engine import run_daily  # noqa: E402
+from app.health import alert, check_and_alert  # noqa: E402
 from app.recommend import recommend  # noqa: E402
 from backtest import run as run_backtest  # noqa: E402
+
+log = logging.getLogger(__name__)
 
 
 def top_pairs(limit: int) -> list[tuple]:
@@ -62,6 +66,10 @@ def run(n_pairs: int, n_commodities: int) -> dict:
             result = recommend(conn, c, limit=5, log_it=True)
             logged += len(result.get("recommendations") or [])
         out["recommendations_logged"] = logged
+    # Coverage check after the run; writes a job_alerts row when the feed
+    # looks stale/holed so an ingest outage is visible in /admin/health.
+    with connect() as conn:
+        out["data_health"] = check_and_alert(conn)
     return out
 
 
@@ -70,4 +78,13 @@ if __name__ == "__main__":
     ap.add_argument("--pairs", type=int, default=300)
     ap.add_argument("--commodities", type=int, default=10)
     args = ap.parse_args()
-    print(run(args.pairs, args.commodities))
+    try:
+        print(run(args.pairs, args.commodities))
+    except Exception as e:
+        # Alert before dying so cron silence ≠ success (FPI-003).
+        try:
+            with connect() as conn:
+                alert(conn, "daily_job", f"{type(e).__name__}: {e}")
+        except Exception:
+            log.exception("could not store the failure alert")
+        raise

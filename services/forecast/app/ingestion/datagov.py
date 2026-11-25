@@ -78,7 +78,7 @@ def normalize(rec: dict) -> dict | None:
     except (KeyError, ValueError) as e:
         log.warning("skipping malformed record %s: %s", rec, e)
         return None
-    if row["state"] not in config.INGEST_STATES:
+    if config.INGEST_STATES and row["state"] not in config.INGEST_STATES:
         return None
     return row
 

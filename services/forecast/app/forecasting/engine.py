@@ -11,6 +11,7 @@ get no forecast (endpoint returns 404).
 
 import datetime as dt
 import logging
+import os
 
 import numpy as np
 import psycopg
@@ -152,9 +153,13 @@ def best_model_for(conn, commodity: str, mandi: str) -> tuple[str | None, float 
 def load_series(conn: psycopg.Connection, commodity: str, mandi: str) -> list[tuple]:
     with conn.cursor() as cur:
         cur.execute(
-            """SELECT arrival_date, modal_price
+            # One price per mandi-day (daily minimum modal price) — this MUST
+            # match scripts/backtest.py so the served series and the tested
+            # series are the same data (FPI-003).
+            """SELECT arrival_date, min(modal_price)::float AS modal_price
                FROM mandi_prices
                WHERE commodity = %s AND mandi = %s AND modal_price IS NOT NULL
+               GROUP BY arrival_date
                ORDER BY arrival_date""",
             (commodity, mandi),
         )
@@ -194,7 +199,9 @@ def forecast_series(series: list[tuple], horizon: int = HORIZON_DAYS,
             forecasts = window + step * np.arange(1, horizon + 1)
 
     out = []
-    for i, f in enumerate(np.maximum.accumulate(np.maximum(forecasts, 0.0))):
+    # Floor at 0 only. No non-decreasing accumulate: real prices fall, and a
+    # forecast that cannot fall understates downside risk (FPI-003).
+    for i, f in enumerate(np.maximum(forecasts, 0.0)):
         d = last_date + dt.timedelta(days=i + 1)
         ci = 1.96 * residual_std * ((i + 1) ** 0.5)
         out.append({
@@ -217,7 +224,7 @@ def evaluate_yesterday(conn: psycopg.Connection,
     with conn.cursor() as cur:
         cur.execute(
             """SELECT pf.commodity, pf.mandi, pf.forecast_price, pf.model,
-                      mp.modal_price
+                      pf.horizon_days, mp.modal_price
                FROM price_forecasts pf
                JOIN mandi_prices mp
                  ON mp.commodity = pf.commodity AND mp.mandi = pf.mandi
@@ -227,15 +234,16 @@ def evaluate_yesterday(conn: psycopg.Connection,
             (yesterday,),
         )
         rows = cur.fetchall()
-        for commodity, mandi, forecast_price, model, actual in rows:
+        for commodity, mandi, forecast_price, model, horizon_days, actual in rows:
             cur.execute(
                 """INSERT INTO forecast_evaluations
                        (commodity, mandi, forecast_for_date, forecast_price,
-                        actual_price, abs_error, model)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s)
+                        actual_price, abs_error, model, horizon_days)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT DO NOTHING""",
                 (commodity, mandi, yesterday, forecast_price, actual,
-                 abs(float(actual) - float(forecast_price)), model),
+                 abs(float(actual) - float(forecast_price)), model,
+                 int(horizon_days)),
             )
     return len(rows)
 
@@ -254,9 +262,15 @@ def mape_for_commodity(conn: psycopg.Connection, commodity: str,
     return float(v) if v is not None else None
 
 
-def run_daily(conn: psycopg.Connection, horizon: int = HORIZON_DAYS,
+def run_daily(conn: psycopg.Connection, horizon: int | None = None,
               pairs: list[tuple] | None = None) -> dict:
-    """Generate forecasts for all (or selected) (commodity, mandi) pairs."""
+    """Generate forecasts for all (or selected) (commodity, mandi) pairs.
+
+    `horizon` defaults to FPI_HORIZON_DAYS from the environment (7 unless
+    FPI-002 phase B2 raises it to 30)."""
+    if horizon is None:
+        from app import config
+        horizon = config.FPI_HORIZON_DAYS
     if pairs is None:
         with conn.cursor() as cur:
             cur.execute(
@@ -264,7 +278,12 @@ def run_daily(conn: psycopg.Connection, horizon: int = HORIZON_DAYS,
                    WHERE modal_price IS NOT NULL""")
             pairs = cur.fetchall()
 
-    generated = gated = skipped = 0
+    generated = gated = skipped = ungated_skipped = 0
+    # FPI-003: a pair with no backtest row has no evidence it can be
+    # predicted — don't serve it as if it passed the gate. Set
+    # FPI_SERVE_UNGATED=1 to serve it anyway (e.g. a first run before the
+    # backtest has ever populated); such rows keep historical_accuracy NULL.
+    serve_ungated = os.environ.get("FPI_SERVE_UNGATED", "0") == "1"
     now = dt.datetime.now(dt.timezone.utc)
     for commodity, mandi in pairs:
         series = load_series(conn, commodity, mandi)
@@ -273,11 +292,14 @@ def run_daily(conn: psycopg.Connection, horizon: int = HORIZON_DAYS,
         if backtest_mape is not None and backtest_mape > GATE_MAPE:
             gated += 1
             continue
+        if backtest_mape is None and not serve_ungated:
+            ungated_skipped += 1
+            continue
         fcs = forecast_series(series, horizon, model_name)
         if not fcs:
             skipped += 1
             continue
-        mape = backtest_mape if backtest_mape is not None else mape_for_commodity(conn, commodity)
+        mape = backtest_mape  # None for explicitly-ungated pairs: no fake fallback
         stored_model = model_name or "holt-winters"
         with conn.cursor() as cur:
             for f in fcs:
@@ -296,5 +318,6 @@ def run_daily(conn: psycopg.Connection, horizon: int = HORIZON_DAYS,
         generated += 1
     evaluated = evaluate_yesterday(conn)
     return {"pairs_forecast": generated, "pairs_skipped": skipped,
-            "pairs_gated": gated,
+            "pairs_gated": gated, "pairs_ungated_skipped": ungated_skipped,
+            "horizon_days": horizon,
             "evaluations_yesterday": evaluated, "generated_at": now.isoformat()}
