@@ -31,3 +31,4 @@ pgdata-move.dump
 pgdata-globals.sql
 logs/
 backups/
+services/dashboard/e2e-market-*.png
