@@ -12,6 +12,7 @@ from app.ingestion import ncdex
 from app.forecasting import engine
 from app import recommend
 from app import crop_view
+from app import market
 from app import amic
 
 app = FastAPI(title="CropFresh Future Price Intelligence", version="0.2.0")
@@ -357,6 +358,32 @@ def crop_view_endpoint(
             conn, commodity, days=days, lat=lat, lon=lon, mandi=mandi,
             state=state, district=district, radius_km=radius_km,
             transport_rate=transport_rate)
+    finally:
+        conn.close()
+
+
+@app.get("/api/v1/market/rates-nearby")
+def market_rates_nearby(
+    commodity: str,
+    lat: float = Query(..., ge=-90, le=90),
+    lon: float = Query(..., ge=-180, le=180),
+    radius_km: int = Query(default=100, ge=1, le=500),
+    max_results: int = Query(default=25, ge=1, le=100),
+):
+    """Latest daily mandi rate per nearby mandi (FPI-004).
+
+    Distance is great-circle from the user's coordinates. Mandis without
+    price data are listed with price: null — rates are never invented."""
+    conn = _conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM mandi_prices WHERE commodity = %s LIMIT 1",
+                        (commodity,))
+            if cur.fetchone() is None:
+                raise HTTPException(
+                    404, f"NOT_FOUND: no mandi prices for commodity '{commodity}'")
+        return market.rates_nearby(conn, commodity, lat, lon,
+                                   radius_km=radius_km, max_results=max_results)
     finally:
         conn.close()
 
