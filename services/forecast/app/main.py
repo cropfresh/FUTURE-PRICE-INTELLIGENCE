@@ -388,6 +388,31 @@ def market_rates_nearby(
         conn.close()
 
 
+@app.get("/api/v1/market/forecast")
+def market_forecast_endpoint(
+    commodity: str,
+    lat: float = Query(..., ge=-90, le=90),
+    lon: float = Query(..., ge=-180, le=180),
+    radius_km: int = Query(default=100, ge=1, le=500),
+    days: int = Query(default=7, ge=1, le=30),
+):
+    """Location-aware forecast (FPI-004): scope is stated in the response —
+    mandi-specific, nearby-market-blended, district-level, or no_data.
+    Stored, gate-passing forecasts only; never fabricated."""
+    conn = _conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM mandi_prices WHERE commodity = %s LIMIT 1",
+                        (commodity,))
+            if cur.fetchone() is None:
+                raise HTTPException(
+                    404, f"NOT_FOUND: no mandi prices for commodity '{commodity}'")
+        return market.forecast_nearby(conn, commodity, lat, lon,
+                                      radius_km=radius_km, days=days)
+    finally:
+        conn.close()
+
+
 @app.get("/api/v1/recommendations/hit-rate")
 def recommendation_hit_rate(commodity: str, days: int = Query(default=30, le=180)):
     """Score logged recommendations: did the market we ranked #1 yesterday stay

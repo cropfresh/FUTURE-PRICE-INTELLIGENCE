@@ -176,3 +176,145 @@ def rates_nearby(conn, commodity: str, lat: float, lon: float,
         "warnings": warnings,
         "no_data": not with_data,
     }
+
+
+def _blend(rows_by_date: dict[dt.date, list[tuple[float, float, float]]]) \
+        -> list[dict]:
+    """Mean forecast price / CI across source mandis per date."""
+    out = []
+    for day in sorted(rows_by_date):
+        vals = rows_by_date[day]
+        prices = [v[0] for v in vals]
+        lows = [v[1] for v in vals if v[1] is not None]
+        highs = [v[2] for v in vals if v[2] is not None]
+        out.append({
+            "date": day.isoformat(),
+            "price": round(sum(prices) / len(prices), 2),
+            "ci_low": round(sum(lows) / len(lows), 2) if lows else None,
+            "ci_high": round(sum(highs) / len(highs), 2) if highs else None,
+            "sources": len(vals),
+        })
+    return out
+
+
+def forecast_nearby(conn, commodity: str, lat: float, lon: float,
+                    radius_km: int = DEFAULT_RADIUS_KM, days: int = 7) -> dict:
+    """Location-aware forecast; scope is stated, never fabricated."""
+    from app import crop_view
+    from app.forecasting import engine
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT max(arrival_date) FROM mandi_prices "
+                    "WHERE commodity = %s", (commodity,))
+        as_of = cur.fetchone()[0]
+    if as_of is None:
+        return {"commodity": commodity, "as_of": None, "scope": "no_data",
+                "forecast": None}
+    nearby = _nearby_geo(conn, lat, lon, radius_km)
+
+    # Stored, ungated forecasts among the nearby mandis, nearest first.
+    sources, gated = [], []
+    no_forecast_count = 0
+    for g in nearby:
+        fb = crop_view._forecast_block(conn, commodity, g["mandi"], as_of, days)
+        if fb["shown"] and fb["rows"]:
+            sources.append({**g, "fb": fb})
+        elif fb["rows"]:
+            gated.append({"mandi": g["mandi"], "reason": fb["hidden_reason"]})
+        else:
+            no_forecast_count += 1
+
+    block, src_out = None, []
+    if sources:
+        scope = ("mandi-specific" if len(sources) == 1
+                 else "nearby-market-blended")
+        rows_by_date: dict[dt.date, list] = {}
+        for s in sources:
+            for r in s["fb"]["rows"]:
+                rows_by_date.setdefault(dt.date.fromisoformat(r["date"]),
+                                        []).append(
+                    (r["price"], r["ci_low"] and float(r["ci_low"]),
+                     r["ci_high"] and float(r["ci_high"])))
+        mapes = [s["fb"]["confidence"]["mape_pct"] for s in sources
+                 if s["fb"]["confidence"]["mape_pct"] is not None]
+        mape = max(mapes) / 100 if mapes else None
+        block = {"rows": _blend(rows_by_date), "horizon_days": days,
+                 "confidence": crop_view.confidence_label(days, mape)}
+        src_out = [{"mandi": s["mandi"], "district": s["district"],
+                    "distance_km": s["distance_km"],
+                    "mape_pct": s["fb"]["confidence"]["mape_pct"]}
+                   for s in sources]
+    else:
+        # Nothing nearby with a shown forecast: fall back to the district
+        # of the nearest geo-matched mandi (any distance), clearly labelled.
+        origin_district = nearby[0]["district"] if nearby else None
+        origin_state = nearby[0]["state"] if nearby else None
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT mandi FROM mandi_geo
+                   WHERE state = %s AND district = %s""",
+                (origin_state, origin_district),
+            )
+            district_mandis = [r[0] for r in cur.fetchall()]
+        dist_sources = []
+        for dm in district_mandis:
+            fb = crop_view._forecast_block(conn, commodity, dm, as_of, days)
+            if fb["shown"] and fb["rows"]:
+                dist_sources.append((dm, fb))
+        if dist_sources:
+            scope = "district-level"
+            rows_by_date = {}
+            for dm, fb in dist_sources:
+                for r in fb["rows"]:
+                    rows_by_date.setdefault(dt.date.fromisoformat(r["date"]),
+                                            []).append(
+                        (r["price"], r["ci_low"] and float(r["ci_low"]),
+                         r["ci_high"] and float(r["ci_high"])))
+            mapes = [fb["confidence"]["mape_pct"] for _, fb in dist_sources
+                     if fb["confidence"]["mape_pct"] is not None]
+            mape = max(mapes) / 100 if mapes else None
+            block = {"rows": _blend(rows_by_date), "horizon_days": days,
+                     "confidence": crop_view.confidence_label(days, mape)}
+            src_out = [{"mandi": dm, "district": origin_district,
+                        "distance_km": None,
+                        "mape_pct": fb["confidence"]["mape_pct"]}
+                       for dm, fb in dist_sources]
+        else:
+            scope = "no_data"
+
+    warnings = []
+    if scope == "no_data":
+        if gated:
+            warnings.append(
+                f"{len(gated)} nearby mandi(s) have stored forecasts but their "
+                f"held-out accuracy is above the {engine.GATE_MAPE:.0%} gate, "
+                "so none is shown.")
+        if no_forecast_count:
+            warnings.append(
+                f"{no_forecast_count} nearby mandi(s) have no stored forecast "
+                f"for {commodity}.")
+        warnings.append(
+            f"No forecast available for {commodity} within {radius_km} km — "
+            "none is invented.")
+    elif scope == "nearby-market-blended":
+        warnings.append(
+            "Forecast is a blend of stored mandi forecasts within "
+            f"{radius_km} km — not a forecast for one mandi.")
+    elif scope == "district-level":
+        warnings.append(
+            "No stored forecast within the radius; this is the district-level "
+            f"blend ({origin_district} mandis) — wider than your area.")
+
+    return {
+        "commodity": commodity,
+        "as_of": as_of.isoformat(),
+        "origin": {"lat": lat, "lon": lon},
+        "radius_km": radius_km,
+        "days": days,
+        "scope": scope,
+        "forecast": block,
+        "source_mandis": src_out,
+        "gated": gated,
+        "warnings": warnings,
+        "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+    }
