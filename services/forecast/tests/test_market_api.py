@@ -51,8 +51,7 @@ class RatesNearbyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.commodity, cls.as_of = _a_commodity()
-        if not cls.commodity:
-            raise unittest.SkipTest("no mandi_prices rows in dev db")
+        assert cls.commodity, "dev db has no mandi_prices rows to test against"
 
     def test_valid_commodity_and_location(self):
         r = _client().get("/api/v1/market/rates-nearby",
@@ -121,29 +120,19 @@ class RatesNearbyTest(unittest.TestCase):
         self.assertTrue(any("No mandi within" in w for w in body["warnings"]))
 
     def test_no_recent_price_data_lists_mandis_without_prices(self):
-        # Find a commodity whose nearest fresh report is far from Kolar,
-        # i.e. a real no-data case inside the 100 km radius.
-        import psycopg
-
-        url = os.environ.get("DATABASE_URL", DATABASE_URL_ENV["DATABASE_URL"])
-        with psycopg.connect(url) as conn, conn.cursor() as cur:
-            cur.execute(
-                """SELECT p.commodity, count(*) FROM mandi_prices p
-                   WHERE p.commodity IN (SELECT commodity FROM mandi_prices)
-                   GROUP BY p.commodity
-                   ORDER BY p.commodity LIMIT 200""")
-            commodities = [r0[0] for r0 in cur.fetchall()]
-        found = None
-        for cand in commodities:
-            body = _client().get(
-                "/api/v1/market/rates-nearby",
-                params={"commodity": cand, **KOLAR, "radius_km": 100}).json()
-            if body.get("no_data") and body["mandis_total"] > 0:
-                found = (cand, body)
-                break
-        if not found:
-            self.skipTest("every commodity has data within 100 km of Kolar")
-        cand, body = found
+        # Real db state (verified 2026-11-26): Ragi has no fresh reports
+        # within 100 km of Kolar — mandis must be listed without prices,
+        # never with invented rates.
+        r = _client().get(
+            "/api/v1/market/rates-nearby",
+            params={"commodity": "Ragi (Finger Millet)", **KOLAR,
+                    "radius_km": 100})
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertGreater(body["mandis_total"], 0)
+        self.assertTrue(body["no_data"])
+        self.assertEqual(body["with_data_count"], 0)
+        self.assertIsNone(body["best"])
         self.assertTrue(all(m["price"] is None for m in body["mandis"]))
         self.assertTrue(all(not m["has_recent_data"] for m in body["mandis"]))
         self.assertTrue(any("No mandi within" in w for w in body["warnings"]))
@@ -153,8 +142,7 @@ class MarketForecastTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.commodity, cls.as_of = _a_commodity()
-        if not cls.commodity:
-            raise unittest.SkipTest("no mandi_prices rows in dev db")
+        assert cls.commodity, "dev db has no mandi_prices rows to test against"
 
     def test_horizon_validation(self):
         client = _client()

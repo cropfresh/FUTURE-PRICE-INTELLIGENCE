@@ -175,3 +175,15 @@ Endpoints:
 - `POST /admin/amic/forecast` — manual keying of verified AMIC seasonal forecasts (PDF auto-parsing deferred): body `{ bulletin_id, commodity, mandi, forecasts: [{ forecast_for_date, horizon_days, forecast_price, ci_low?, ci_high?, historical_accuracy? }] }`. The commodity must be in the bulletin's `crops_covered` (else 422); rows land in `price_forecasts` with `model='angrau-amic'` and the bulletin's `published_period` as `model_version`; re-keying the same bulletin/pair/date is idempotent (rows counted in `rows_skipped_duplicate`). — **auth required**
 - `GET /admin/health` — service health, coverage quality + recent `job_alerts` (FPI-003) — **public**
 - Browser origins: CORS is configurable via `CORS_ORIGINS` (comma-separated; default `http://localhost:3100,http://127.0.0.1:3100`) — FPI-003.
+
+## GET /api/v1/market/rates-nearby (FPI-004, 2026-11-26)
+
+Query: `commodity` (required), `lat`, `lon` (required), `radius_km` (1–500, default 100), `max_results` (1–100, default 25).
+200 body: `{commodity, as_of, origin, radius_km, generated_at, mandis[], mandis_total, with_data_count, best, warnings[], no_data}`. Each mandi: `{mandi, district, state, lat, lon, distance_km, price|null, price_change_7d_pct, data_freshness(fresh≤2d|recent≤7d|stale|no_data), has_recent_data}`; `price` = `{arrival_date, min_price, max_price, modal_price}` or null when no data in the 30-day window — rates are never invented. Errors: 404 `NOT_FOUND` for an unknown commodity; 422 validation.
+Status evidence: live curl + TestClient 2026-11-26 (Tomato/Kolar: 59 mandis, 4 with data; Ragi/Kolar: `no_data: true`).
+
+## GET /api/v1/market/forecast (FPI-004, 2026-11-26)
+
+Query: `commodity`, `lat`, `lon` (required), `radius_km` (default 100), `days` (1–30, default 7).
+200 body: `{commodity, as_of, origin, radius_km, days, scope, forecast, source_mandis[], gated[], warnings[], generated_at}`. `scope` states exactly what the forecast is: `mandi-specific`, `nearby-market-blended` (mean of stored mandi forecasts in radius; sources listed), `district-level` (fallback, clearly labelled), or `no_data`. Only stored, gate-passing (holdout MAPE ≤ 12%) forecasts are served or blended; confidence comes from real backtests. Errors: 404 unknown commodity; 422 `days` outside 1–30.
+Status evidence: live TestClient 2026-11-26 (Maize/Balaghat: `nearby-market-blended`, 7 rows, sources Palari APMC + Seoni APMC; Tomato/Kolar: `no_data` with per-cause warnings).
