@@ -1,0 +1,389 @@
+"""Single source of truth for the Phase 2 feature store.
+
+Every feature column in features.price_features is declared here with its
+group, dtype, definition, window, latest allowed input date and null policy.
+build.py composes SQL column lists from it, metadata.py writes
+features.feature_metadata from it, and tests/test_features.py locks the DDL
+to it.
+
+Data foundation (Phase 1): prices and keys come from
+public.daily_mandi_price_aggregates keyed by the Phase 1 masters
+(commodity_master / state_master / district_master / mandi_master). The
+aggregates already resolve duplicates (median of the day's rows) and carry
+the canonical ids, so the feature build never re-resolves names.
+
+Leakage contract (the Phase 2 critical rule):
+
+    A feature row for price_date = T may read only source rows with
+    arrival_date <= T - AS_OF_LAG (default T - 1).
+
+Consequences encoded below:
+- Price-history features are anchored at T-1, never at T: the row's own
+  modal_price is the label and is never an input.
+- Rolling windows are TRAILING over observed rows only (RANGE frames on a
+  day integer, [T-w, T-1]) — never centred, never full-dataset statistics.
+- Calendar features are pure functions of T; crop and festival calendars
+  and mandi geometry are published in advance (seeded tables).
+- Arrivals are read from daily_mandi_price_aggregates.arrival_quantity;
+  this feed carries none, so columns stay NULL with an explicit missing
+  flag rather than fabricated values. Weather has no upstream source at
+  all yet: NULL columns and flags (NULL = unknown, never known-clear).
+"""
+
+FEATURE_VERSION = "v2"
+
+# A feature row at price_date = T may read source rows with
+# arrival_date <= T - AS_OF_LAG. 1 = features never see the label's own day.
+AS_OF_LAG = 1
+
+# Exact-date price lags (days back from T, read at arrival_date = T - k).
+LAG_DAYS = (1, 3, 7, 14, 30, 90, 365)
+
+# Trailing rolling windows -> minimum observed rows for mean/min/max.
+# std additionally needs >= 2 observed rows (sample stddev is NULL otherwise).
+ROLL_WINDOWS = {7: 3, 14: 5, 30: 10, 90: 30, 365: 60}
+STD_WINDOWS = (7, 30, 90)
+
+# State-pooled rolling windows (over all mandis of the commodity+state).
+STATE_ROLL_WINDOWS = {7: 3, 30: 10}
+
+# Festival features.
+FESTIVAL_LOOKAHEAD_DAYS = 30   # days_to_next_festival NULL when none within
+FESTIVAL_FLAG_DAYS = 3         # +/- window for the boolean festival flags
+
+# Mandi neighbour graph.
+NEIGHBOUR_K = 5
+NEIGHBOUR_MAX_KM = 150
+
+# Annual Fourier period for seasonality.
+FOURIER_PERIOD_DAYS = 365.25
+
+# Indian financial year starts in April.
+FY_START_MONTH = 4
+
+_T = "T"  # the row's own price_date
+
+_NULL_POLICY_FILL = "NULL when the exact source date is missing; never filled"
+_NULL_POLICY_MINP = "NULL when observed rows in window < min_periods; otherwise computed from observed rows only"
+
+
+def _g(name, group, dtype, definition, latest_input, null_policy=_NULL_POLICY_FILL, window=None):
+    return {
+        "name": name,
+        "group": group,
+        "dtype": dtype,
+        "definition": definition,
+        "window": window,
+        "latest_input_date": latest_input,
+        "null_policy": null_policy,
+    }
+
+
+def _price_history():
+    specs = []
+    for k in LAG_DAYS:
+        specs.append(_g(
+            f"price_lag_{k}d", "price_history", "numeric",
+            f"modal_price observed exactly {k} day(s) before T (arrival_date = T-{k}).",
+            f"T-{k}",
+        ))
+    specs += [
+        _g("last_known_price", "price_history", "numeric",
+           "Most recent observed modal_price on or before T-1 (gap handle).", "T-1"),
+        _g("days_since_last_obs", "price_history", "integer",
+           "T minus the date of the most recent observation on or before T-1; "
+           "makes gaps visible to the model instead of hiding them.", "T-1"),
+    ]
+    for w, minp in ROLL_WINDOWS.items():
+        rng = f"[T-{w}d, T-1] trailing over observed rows"
+        specs.append(_g(
+            f"roll_mean_{w}d", "price_history", "numeric",
+            f"Mean modal_price over {rng}.", "T-1", _NULL_POLICY_MINP, rng,
+        ))
+    for w in STD_WINDOWS:
+        rng = f"[T-{w}d, T-1] trailing over observed rows"
+        specs.append(_g(
+            f"roll_std_{w}d", "price_history", "numeric",
+            f"Sample standard deviation of modal_price over {rng}; "
+            "NULL when fewer than 2 observed rows.", "T-1", _NULL_POLICY_MINP, rng,
+        ))
+    for w in ROLL_WINDOWS:
+        rng = f"[T-{w}d, T-1] trailing over observed rows"
+        for kind in ("min", "max"):
+            specs.append(_g(
+                f"roll_{kind}_{w}d", "price_history", "numeric",
+                f"{kind.capitalize()} modal_price over {rng}.", "T-1", _NULL_POLICY_MINP, rng,
+            ))
+    for w in ROLL_WINDOWS:
+        rng = f"[T-{w}d, T-1] trailing over observed rows"
+        specs.append(_g(
+            f"obs_count_{w}d", "price_history", "integer",
+            f"Number of observed rows in {rng}; lets models discount sparse windows.", "T-1", "always computed", rng,
+        ))
+    specs += [
+        _g("price_change_pct_1d", "price_history", "numeric",
+           "(price_lag_1d - price_lag_2d) / price_lag_2d: change between the last two observations.",
+           "T-2"),
+        _g("price_change_pct_7d", "price_history", "numeric",
+           "(price_lag_1d - price_lag_7d) / price_lag_7d.", "T-7"),
+        _g("momentum_7_30", "price_history", "numeric",
+           "(roll_mean_7d - roll_mean_30d) / roll_mean_30d: short window vs long window.",
+           "T-1"),
+        _g("momentum_30_90", "price_history", "numeric",
+           "(roll_mean_30d - roll_mean_90d) / roll_mean_90d.", "T-1"),
+        _g("volatility_cv_7d", "price_history", "numeric",
+           "roll_std_7d / roll_mean_7d: coefficient of variation over 7 days.", "T-1"),
+        _g("volatility_cv_30d", "price_history", "numeric",
+           "roll_std_30d / roll_mean_30d: coefficient of variation over 30 days.", "T-1"),
+        _g("spread_pct_last", "price_history", "numeric",
+           "(last_known_price - roll_mean_7d) / roll_mean_7d: how far the latest observed "
+           "price sits from its trailing 7-day mean.", "T-1"),
+    ]
+    return specs
+
+
+def _state_pooled():
+    specs = []
+    for w, minp in STATE_ROLL_WINDOWS.items():
+        rng = f"[T-{w}d, T-1] over all mandis of commodity+state"
+        specs.append(_g(
+            f"state_roll_mean_{w}d", "state_pooled", "numeric",
+            f"Pooled mean modal_price over {rng}; serves the commodity+state "
+            "minimum unit when a mandi is sparse.", "T-1", _NULL_POLICY_MINP, rng,
+        ))
+    rng7 = "[T-7d, T-1] over all mandis of commodity+state"
+    specs += [
+        _g("state_obs_count_7d", "state_pooled", "integer",
+           f"Observed rows in {rng7}.", "T-1", "always computed", rng7),
+        _g("state_mandis_reporting_7d", "state_pooled", "integer",
+           f"Distinct mandis reporting in {rng7}.", "T-1", "always computed", rng7),
+    ]
+    return specs
+
+
+def _seasonality():
+    return [
+        _g("dow", "seasonality", "smallint",
+           "Day of week of T (PostgreSQL EXTRACT(dow), 0=Sunday).", _T, "always computed"),
+        _g("dom", "seasonality", "smallint", "Day of month of T.", _T, "always computed"),
+        _g("doy", "seasonality", "smallint", "Day of year of T.", _T, "always computed"),
+        _g("woy", "seasonality", "smallint", "ISO week of year of T.", _T, "always computed"),
+        _g("month", "seasonality", "smallint", "Month of T (1-12).", _T, "always computed"),
+        _g("quarter", "seasonality", "smallint", "Quarter of T (1-4).", _T, "always computed"),
+        _g("fin_year", "seasonality", "smallint",
+           "Indian financial year of T (starts April): FY start calendar year.", _T, "always computed"),
+        _g("fin_month", "seasonality", "smallint",
+           "Month within the Indian financial year (April=1, March=12).", _T, "always computed"),
+        _g("fourier_sin_1", "seasonality", "double precision",
+           f"sin(2*pi*doy/{FOURIER_PERIOD_DAYS}): annual first harmonic.", _T, "always computed"),
+        _g("fourier_cos_1", "seasonality", "double precision",
+           f"cos(2*pi*doy/{FOURIER_PERIOD_DAYS}).", _T, "always computed"),
+        _g("fourier_sin_2", "seasonality", "double precision",
+           f"sin(4*pi*doy/{FOURIER_PERIOD_DAYS}): annual second harmonic.", _T, "always computed"),
+        _g("fourier_cos_2", "seasonality", "double precision",
+           f"cos(4*pi*doy/{FOURIER_PERIOD_DAYS}).", _T, "always computed"),
+        _g("is_sowing_season", "seasonality", "boolean",
+           "T's month is in sowing_months of the commodity's crop_calendar row "
+           "(state-specific row preferred, national default otherwise).", _T,
+           "false when no crop_calendar row covers the commodity"),
+        _g("is_harvest_season", "seasonality", "boolean",
+           "T's month is in harvest_months of the crop_calendar row.", _T,
+           "false when no crop_calendar row covers the commodity"),
+        _g("is_marketing_window", "seasonality", "boolean",
+           "T's month is in marketing_months of the crop_calendar row.", _T,
+           "false when no crop_calendar row covers the commodity"),
+        _g("crop_calendar_known", "seasonality", "boolean",
+           "Whether any crop_calendar row covers this commodity (state rows count).", _T,
+           "always computed"),
+        _g("days_to_next_festival", "seasonality", "integer",
+           f"fest_date - T of the next seeded festival within {FESTIVAL_LOOKAHEAD_DAYS} days "
+           "(national or this state); NULL when none.", _T,
+           f"NULL when no festival within {FESTIVAL_LOOKAHEAD_DAYS} days"),
+        _g("days_since_prev_festival", "seasonality", "integer",
+           f"T - fest_date of the previous seeded festival within {FESTIVAL_LOOKAHEAD_DAYS} days; "
+           "NULL when none.", _T,
+           f"NULL when no festival within {FESTIVAL_LOOKAHEAD_DAYS} days"),
+        _g("is_national_festival_3d", "seasonality", "boolean",
+           f"A national festival falls within +/-{FESTIVAL_FLAG_DAYS} days of T.", _T, "always computed"),
+        _g("is_state_festival_3d", "seasonality", "boolean",
+           f"A state-specific festival of this state falls within +/-{FESTIVAL_FLAG_DAYS} days of T.",
+           _T, "always computed"),
+    ]
+
+
+def _arrivals():
+    return [
+        _g("arrivals_last", "arrivals", "numeric",
+           "Reported arrivals quantity at T-1 "
+           "(daily_mandi_price_aggregates.arrival_quantity).", "T-1",
+           "NULL when no arrivals observed at T-1 (this feed carries none)"),
+        _g("arrivals_avg_7d", "arrivals", "numeric",
+           "Mean arrivals over [T-7d, T-1] trailing over observed rows.", "T-1",
+           "NULL when observed arrivals in window < 3; otherwise computed from observed rows only"),
+        _g("arrivals_avg_30d", "arrivals", "numeric",
+           "Mean arrivals over [T-30d, T-1] trailing over observed rows.", "T-1",
+           "NULL when observed arrivals in window < 10; otherwise computed from observed rows only"),
+        _g("arrivals_pct_change_7d", "arrivals", "numeric",
+           "(mean arrivals [T-7d, T-1] - mean arrivals [T-14d, T-8d]) / "
+           "mean arrivals [T-14d, T-8d].", "T-14",
+           "NULL when either 7-day arrivals average is missing"),
+        _g("arrivals_vol_30d", "arrivals", "numeric",
+           "Sample standard deviation of arrivals over [T-30d, T-1]; "
+           "NULL when fewer than 2 observed arrivals.", "T-1",
+           "NULL when observed arrivals in window < 2"),
+        _g("arrivals_missing_7d", "arrivals", "boolean",
+           "TRUE when zero observed arrivals rows fall in [T-7d, T-1] "
+           "(also TRUE while the feed carries no arrivals at all): missingness "
+           "is explicit, never fabricated.", "T-1", "always computed"),
+    ]
+
+
+def _weather():
+    return [
+        _g("rain_7d_mm", "weather", "double precision",
+           "Cumulative rainfall over [T-7d, T-1]. Dormant: no upstream source yet.", "T-1",
+           "NULL until a weather source is connected"),
+        _g("rain_30d_mm", "weather", "double precision",
+           "Cumulative rainfall over [T-30d, T-1]. Dormant.", "T-1",
+           "NULL until a weather source is connected"),
+        _g("tmax_c", "weather", "double precision", "Daily max temperature. Dormant.", "T-1",
+           "NULL until a weather source is connected"),
+        _g("tmin_c", "weather", "double precision", "Daily min temperature. Dormant.", "T-1",
+           "NULL until a weather source is connected"),
+        _g("rh_mean_pct", "weather", "double precision", "Mean relative humidity. Dormant.", "T-1",
+           "NULL until a weather source is connected"),
+        _g("rain_growing_mm", "weather", "double precision",
+           "Cumulative rainfall over the commodity's sowing-to-harvest window "
+           "ending at T-1. Dormant with the weather source.", "T-1",
+           "NULL until a weather source is connected"),
+        _g("rain_harvest_mm", "weather", "double precision",
+           "Cumulative rainfall over the harvest/marketing window ending at T-1. "
+           "Dormant with the weather source.", "T-1",
+           "NULL until a weather source is connected"),
+        _g("extreme_rain_flag", "weather", "boolean",
+           "Extreme rainfall event near T. NULL (not false) while dormant: unknown, "
+           "not known-clear.", "T-1",
+           "NULL until a weather source is connected"),
+        _g("extreme_heat_flag", "weather", "boolean",
+           "Extreme heat event near T. NULL while dormant.", "T-1",
+           "NULL until a weather source is connected"),
+    ]
+
+
+def _location():
+    return [
+        _g("region_cluster", "location", "smallint",
+           "Deterministic regional cluster: 2-degree lat/lon grid cell of the "
+           "mandi's mandi_master geometry, floor(lat/2)*100 + floor(lon/2). "
+           "Geometry is published-in-advance data (no price information).", _T,
+           "NULL when the mandi has no geometry in mandi_master"),
+        _g("nbr_price_mean_7d", "location", "numeric",
+           f"Neighbour-pooled mean modal_price over [T-7d, T-1] across the "
+           f"{NEIGHBOUR_K} nearest mandis within {NEIGHBOUR_MAX_KM} km (same commodity, any state).",
+           "T-1", "NULL when the mandi has no neighbour row (no geometry) or too few observations"),
+        _g("nbr_price_mean_30d", "location", "numeric",
+           f"Neighbour-pooled mean modal_price over [T-30d, T-1].", "T-1",
+           "NULL when the mandi has no neighbour row (no geometry) or too few observations"),
+        _g("nbr_obs_count_7d", "location", "integer",
+           f"Observed neighbour rows in [T-7d, T-1].", "T-1",
+           "NULL when the mandi has no neighbour row (no geometry)"),
+    ]
+
+
+def _market_structure():
+    return [
+        _g("variety_last", "market_structure", "text",
+           "Variety on the most recent observation at or before T-1.", "T-1",
+           "NULL when no prior observation or the source left variety empty"),
+        _g("grade_last", "market_structure", "text",
+           "Grade on the most recent observation at or before T-1.", "T-1",
+           "NULL when no prior observation or the source left grade empty"),
+        _g("completeness_90d", "market_structure", "double precision",
+           "obs_count_90d / 90: reporting completeness of the last 90 days.", "T-1",
+           "NULL when obs_count_90d is NULL"),
+        _g("freshness_days", "market_structure", "integer",
+           "T minus the latest source ingestion date (ingested_at) among observations "
+           "at or before T-1: how fresh the underlying pipeline data was at issue time. "
+           "Negative = the row was backfilled after the issue date (common in this feed).",
+           "T-1", "NULL when no prior observation"),
+        _g("mandi_type", "market_structure", "text",
+           "Reserved for a market-type source (APMC/terminal/Uzhavar Sandhai...). Dormant.",
+           "T-1", "NULL until a source is connected"),
+    ]
+
+
+FEATURE_SPECS = _price_history() + _state_pooled() + _seasonality() + _arrivals() \
+    + _weather() + _location() + _market_structure()
+
+FEATURE_GROUPS = ("price_history", "state_pooled", "seasonality", "arrivals",
+                  "weather", "location", "market_structure")
+
+# Key columns are part of the table but not features.
+KEY_COLUMNS = ("commodity_id", "state_id", "district_id", "mandi_id", "price_date",
+               "feature_version", "generated_at")
+
+
+def feature_columns():
+    """Feature column names in DDL order (excludes key columns)."""
+    return tuple(s["name"] for s in FEATURE_SPECS)
+
+
+def validate_specs():
+    """Raise if the spec itself is inconsistent (called by build and tests)."""
+    names = [s["name"] for s in FEATURE_SPECS]
+    dupes = {n for n in names if names.count(n) > 1}
+    if dupes:
+        raise ValueError(f"duplicate feature names in FEATURE_SPECS: {sorted(dupes)}")
+    bad_group = [s["name"] for s in FEATURE_SPECS if s["group"] not in FEATURE_GROUPS]
+    if bad_group:
+        raise ValueError(f"features with unknown group: {bad_group}")
+    known_windows = set(ROLL_WINDOWS) | set(STATE_ROLL_WINDOWS)
+    for s in FEATURE_SPECS:
+        if s["window"] is not None and not any(str(w) in s["window"] for w in known_windows):
+            raise ValueError(f"{s['name']}: window {s['window']!r} not among declared windows")
+    return len(names)
+
+
+def temporal_split(min_date, max_date, train_end=None, val_end=None,
+                   val_frac=0.15, test_frac=0.15):
+    """Strictly ordered, shuffle-free split of an observed date span.
+
+    Rows are assigned by price_date only: train < validation < test.
+    Either pass explicit cutoffs (train_end, val_end) or fractions of the
+    span. Returns a dict of date boundaries; rows on dates after test_end
+    remain unassigned (holdout of the most recent data).
+
+    The caller is responsible for only feeding observed dates — rows on
+    unobserved dates are never generated by the builder.
+    """
+    import datetime as _dt
+
+    def _d(x):
+        if isinstance(x, _dt.date):
+            return x
+        return _dt.date.fromisoformat(str(x))
+
+    lo, hi = _d(min_date), _d(max_date)
+    if hi < lo:
+        raise ValueError(f"max_date {hi} before min_date {lo}")
+    span = (hi - lo).days
+    if train_end is None and val_end is None:
+        if val_frac <= 0 or test_frac <= 0 or val_frac + test_frac >= 1:
+            raise ValueError("val_frac and test_frac must be positive and sum < 1")
+        train_end = lo + _dt.timedelta(days=round(span * (1 - val_frac - test_frac)))
+        val_end = train_end + _dt.timedelta(days=round(span * val_frac))
+    if train_end is None or val_end is None:
+        raise ValueError("pass both train_end and val_end, or neither")
+    train_end, val_end = _d(train_end), _d(val_end)
+    if not (lo <= train_end < val_end <= hi):
+        raise ValueError(
+            f"split must satisfy min_date <= train_end < val_end <= max_date; "
+            f"got {lo} <= {train_end} < {val_end} <= {hi}")
+    return {
+        "train_start": lo,
+        "train_end": train_end,
+        "val_start": train_end + _dt.timedelta(days=1),
+        "val_end": val_end,
+        "test_start": val_end + _dt.timedelta(days=1),
+        "test_end": hi,
+    }
