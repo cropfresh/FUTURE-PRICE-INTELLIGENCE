@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Phase 1 — Data Foundation Report — CropFresh Future Price Intelligence</title>
+<style>
+  :root{
+    --ink:#111827; --muted:#6b7280; --line:#e5e7eb; --accent:#b4532a; --green:#2f6f5e;
+    --surface:#fffaf2; --bg:#f4efe6;
+  }
+  *{box-sizing:border-box}
+  @page{ size:A4; margin:16mm 14mm; }
+  body{ font:11pt/1.55 "Source Serif 4", Georgia, serif; color:var(--ink); background:var(--bg); margin:0; }
+  .page{ background:var(--surface); max-width:190mm; margin:0 auto; padding:18mm 16mm; }
+  h1,h2,h3{ font-family:Fraunces, Georgia, serif; line-height:1.2; }
+  h1{ font-size:24pt; margin:0 0 4pt; }
+  h2{ font-size:15pt; margin:22pt 0 8pt; padding-bottom:4pt; border-bottom:1.5pt solid var(--ink); }
+  h3{ font-size:12pt; margin:14pt 0 6pt; }
+  p{ margin:0 0 8pt; }
+  .kicker{ font-family:Archivo, Arial, sans-serif; font-size:8.5pt; letter-spacing:.14em; text-transform:uppercase; color:var(--accent); margin-bottom:10pt; }
+  .status{ font-family:Archivo, Arial, sans-serif; font-size:9pt; color:var(--muted); border:1pt solid var(--line); background:#fff; padding:6pt 8pt; margin:10pt 0 0; }
+  .status b{ color:var(--ink); }
+  .lede{ font-size:12pt; color:#3f3a33; }
+  table{ border-collapse:collapse; width:100%; margin:8pt 0 12pt; font-family:Archivo, Arial, sans-serif; font-size:9.5pt; }
+  th{ text-align:left; border-bottom:1.5pt solid var(--ink); padding:5pt 6pt; font-size:8.5pt; text-transform:uppercase; letter-spacing:.06em; }
+  td{ border-bottom:.75pt solid var(--line); padding:5pt 6pt; }
+  tr.hl td{ background:#f7ede2; font-weight:600; }
+  .num{ text-align:right; font-variant-numeric:tabular-nums; }
+  .metrics{ display:flex; flex-wrap:wrap; gap:10pt; margin:10pt 0 4pt; }
+  .metric{ flex:1 1 30%; border:1pt solid var(--line); background:#fff; padding:8pt 10pt; }
+  .metric .v{ font-family:Fraunces, Georgia, serif; font-size:19pt; color:var(--accent); }
+  .metric .l{ font-family:Archivo, Arial, sans-serif; font-size:8pt; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }
+  ul{ margin:0 0 8pt 16pt; padding:0; }
+  li{ margin-bottom:4pt; }
+  code{ font-family:"IBM Plex Mono", Consolas, monospace; font-size:9pt; background:#f1ece1; padding:1pt 3pt; }
+  pre{ font-family:"IBM Plex Mono", Consolas, monospace; font-size:8.5pt; background:#f1ece1; border-left:3pt solid var(--accent); padding:8pt 10pt; overflow-x:auto; white-space:pre-wrap; }
+  .muted{ color:var(--muted); font-size:9.5pt; }
+  .rule{ color:var(--green); }
+  section{ page-break-before:always; }
+  section.first{ page-break-before:auto; }
+  .foot{ border-top:.75pt solid var(--line); margin-top:14pt; padding-top:6pt; font-family:Archivo, Arial, sans-serif; font-size:8pt; color:var(--muted); }
+  @media print{ body{ background:#fff; } .page{ padding:0; max-width:none; } }
+</style>
+</head>
+<body>
+<div class="page">
+
+<section class="first">
+  <div class="kicker">CropFresh · Future Price Intelligence · Phase 1</div>
+  <h1>Data Foundation Report</h1>
+  <p class="lede">Commodity master, mandi master and data-quality foundation so forecasts can be
+  trained separately for each commodity and state, with mandi-level detail where data quality allows.</p>
+
+  <div class="metrics">
+    <div class="metric"><div class="v">362</div><div class="l">canonical commodities</div></div>
+    <div class="metric"><div class="v">6,497</div><div class="l">mandis mastered</div></div>
+    <div class="metric"><div class="v">85,380</div><div class="l">commodity×mandi quality pairs</div></div>
+    <div class="metric"><div class="v">4,108,636</div><div class="l">daily aggregate rows</div></div>
+  </div>
+
+  <div class="status">
+    <b>STATUS:</b> APPROVED - implemented &nbsp;·&nbsp; <b>LAST UPDATED:</b> 2026-11-26 &nbsp;·&nbsp;
+    <b>STATUS EVIDENCE:</b> migration <code>db/init/009_phase1_data_foundation.sql</code> applied to the
+    permanent DB (127.0.0.1:5433/market_intel); <code>phase1_build.py --masters/--dq/--aggregates</code> executed
+    2026-11-26; test suite <code>Ran 118 tests in 51.722s — OK</code> (32 Phase 1 tests included).
+    Raw <code>mandi_prices</code> (4,262,290 rows) never modified or deleted — every step is additive and idempotent.
+  </div>
+
+  <h2>Scope and source data</h2>
+  <p>The foundation is built from the raw feed table <code>public.mandi_prices</code> (grain: one row per
+  commodity×mandi×day×variety×grade) joined to the geocoding cache <code>mandi_geo</code>. Available history runs
+  <b>2023-01-01 → 2026-11-26</b>: the 2024 year and 2026-05→2026-10 stretch are absent in the live feed
+  (the full 28.2M-row archive survives only in <code>backups/</code>; restoring it stays a Phase 0 follow-up).
+  Gaps are flagged, never hidden or interpolated — consistent with the honest-data rules in the Phase 0 audit.</p>
+
+  <p class="foot">Deliverables: SQL migration · DQ pipeline · daily aggregate pipeline · coverage reports ·
+  <code>docs/forecasting/PHASE_1_DATA_FOUNDATION.md</code> · this report.</p>
+</section>
+
+<section>
+  <h2>1 · Masters: stable identities for every dimension</h2>
+  <table>
+    <tr><th>Table</th><th>Grain</th><th class="num">Rows</th><th>Key columns</th></tr>
+    <tr><td><code>state_master</code></td><td>one row per normalized state</td><td class="num">30</td><td>state_id, name</td></tr>
+    <tr><td><code>district_master</code></td><td>districts per state</td><td class="num">632</td><td>district_id, state_id (cascade)</td></tr>
+    <tr><td class="hl"><code>commodity_master</code></td><td>one canonical row per normalized name group</td><td class="num">362</td><td>commodity_id, canonical_name</td></tr>
+    <tr><td><code>commodity_alias</code></td><td>every raw spelling → canonical</td><td class="num">386</td><td>raw_name, fpi_norm key</td></tr>
+    <tr><td class="hl"><code>mandi_master</code></td><td>mandi per state</td><td class="num">6,497</td><td>mandi_id, name, district, state, lat/lon, is_active, data_quality_status</td></tr>
+  </table>
+
+  <h3>Canonical commodity names</h3>
+  <p>386 raw feed spellings collapse to 362 canonical commodities via <code>normalize_name()</code>
+  (lowercase, whitespace collapse, parenthesis spacing) mirrored exactly in SQL as <code>fpi_norm()</code>.
+  Canonical display name is the most frequent raw spelling; ties break alphabetically.
+  The audit's example now holds: <b>“Ragi (Finger Millet)” (1,490 rows)</b> and <b>“Ragi(Finger Millet)” (2 rows)</b>
+  share one canonical commodity and one stable ID. 21 commodities carry multiple raw spellings.</p>
+
+  <h3>Mandi master</h3>
+  <p>Each mandi carries mandi_id, mandi_name, district, state, latitude/longitude from <code>mandi_geo</code>,
+  active status (any arrival in the last 30 days) and a data-quality status. 5,113 mandis are geo-matched;
+  <b>1,384 lack coordinates</b> (whole states are absent from the geocoding cache) — they get NULL geometry,
+  never guessed coordinates. 637 mandis are currently active.</p>
+</section>
+
+<section>
+  <h2>2 · Data quality: ten checks, one score</h2>
+  <p>One row per commodity×mandi pair in <code>commodity_mandi_data_quality</code> (85,380 pairs). Every check
+  feeds a single 0–100 score:
+  <span class="rule">100 − 35·missing − 15·duplicates − 10·non-positive − 10·missing-components − 15·outliers − 10·stale − 5·thin</span>,
+  floored at 0.</p>
+  <table>
+    <tr><th>#</th><th>Check</th><th>Rule</th></tr>
+    <tr><td>1</td><td>Missing dates</td><td>expected vs observed days per pair; 30-day gap rule</td></tr>
+    <tr><td>2</td><td>Duplicate records</td><td>same commodity/mandi/day/variety/grade</td></tr>
+    <tr><td>3</td><td>Zero/negative prices</td><td>min, max or modal ≤ 0</td></tr>
+    <tr><td>4</td><td>Extreme outliers</td><td>robust z (median/MAD) over a trailing window; penalty <code>max(0, |z|−3)</code></td></tr>
+    <tr><td>5</td><td>Missing price components</td><td>absent modal/minimum/maximum</td></tr>
+    <tr><td>6</td><td>Inconsistent units</td><td>pair median modal &gt;10× / &lt;0.1× the commodity median → <code>unit_mismatch</code> flag (recorded, not scored)</td></tr>
+    <tr><td>7</td><td>Inconsistent commodity names</td><td>386 spellings → 362 canonical groups</td></tr>
+    <tr><td>8</td><td>Inconsistent mandi names</td><td><code>fpi_norm</code> join to masters and <code>mandi_geo</code></td></tr>
+    <tr><td>9</td><td>Stale data</td><td>no arrivals in the last 30 days (78,218 pairs flagged)</td></tr>
+    <tr><td>10</td><td>Thin history</td><td>too few observations to train (66,414 pairs flagged)</td></tr>
+  </table>
+  <p class="muted">On the aggregate table, 120,092 day-rows carry the outlier flag and 376,683 carry the stale flag.</p>
+</section>
+
+<section>
+  <h2>3 · Daily aggregates</h2>
+  <p><code>daily_mandi_price_aggregates</code> — one row per commodity×mandi×day (4,108,636 rows,
+  2023-01-01 → 2026-11-26), grouping the raw variety/grade rows:</p>
+  <ul>
+    <li>keys: commodity_id, state_id, district_id, mandi_id, price_date</li>
+    <li>min_price, max_price, median modal_price across the day's variety and grade rows</li>
+    <li>observation_count; arrival quantity is not carried (the live feed has no usable quantity column)</li>
+    <li>data_quality_score copied from the pair; is_outlier and is_stale flags</li>
+  </ul>
+  <p>District is resolved with <code>mode()</code> per pair-day so district-name variants cannot split a
+  pair-day into duplicate keys. Indexes back the two access paths that matter: point lookups per mandi
+  and per-commodity history scans.</p>
+</section>
+
+<section>
+  <h2>4 · Coverage reports — Karnataka staples</h2>
+  <table>
+    <tr><th>Commodity</th><th>First date</th><th>Last date</th><th class="num">Observations</th><th class="num">Missing-day %</th><th class="num">Mandis</th><th class="num">Active</th><th>Latest price</th><th class="num">DQ score</th></tr>
+    <tr class="hl"><td>Ragi (Finger Millet)</td><td>2023-01-15</td><td>2026-04-17</td><td class="num">652</td><td class="num">92.55</td><td class="num">73</td><td class="num">1</td><td>2026-04-17</td><td class="num">64.3</td></tr>
+    <tr><td>Tomato</td><td>2023-01-01</td><td>2026-04-18</td><td class="num">2,482</td><td class="num">89.70</td><td class="num">70</td><td class="num">0</td><td>2026-04-18</td><td class="num">57.5</td></tr>
+    <tr><td>Onion</td><td>2023-01-17</td><td>2026-04-18</td><td class="num">1,643</td><td class="num">90.97</td><td class="num">62</td><td class="num">0</td><td>2026-04-18</td><td class="num">58.7</td></tr>
+    <tr><td>Beans</td><td>2023-01-02</td><td>2023-01-02</td><td>2026-11-26</td><td class="num">2,091</td><td class="num">88.29</td><td class="num">51</td><td class="num">1</td><td>2026-11-26</td><td class="num">58.5</td></tr>
+  </table>
+  <p class="muted">Generated by <code>phase1_build.py --report</code> (read-only) on 2026-11-26 against the
+  permanent database. DQ score is the pair-weighted quality score defined in §2. “Active” = arrivals in the last 30 days.</p>
+
+  <h3>How to read these numbers</h3>
+  <ul>
+    <li><b>Ragi (Finger Millet)</b> — the Phase 0 example: two raw spellings, one canonical commodity, 73 mandis, best score of the four (64.3).</li>
+    <li><b>Missing-day % of ~90%</b> reflects the feed's 2024 gap and the 2026-05→10 gap, not lost rows — flagged so per-mandi training windows can skip broken stretches.</li>
+    <li><b>Tomato/Onion/Beans latest prices stop ~2026-04-18</b> because the live feed stopped carrying those Karnataka rows; Beans reaches the current date. Feed-side, flagged not hidden.</li>
+    <li><b>Only 0–1 active mandis each</b> — mandi-level models are viable only where a pair's score and recency clear the Phase 2 gate; state-level aggregation carries the rest.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>5 · Verification and open items</h2>
+  <h3>Checks run (2026-11-26)</h3>
+  <pre>$ cd services/forecast
+$ .venv/bin/python -m unittest discover -s tests -t .
+Ran 118 tests in 51.722s
+OK                                   # 32 Phase 1 tests included
+
+$ .venv/bin/python scripts/phase1_build.py --report   # read-only, output §4
+
+$ psql … -c "select count(*) from public.daily_mandi_price_aggregates"
+  4108636            # raw mandi_prices unchanged: 4,262,290 rows</pre>
+  <ul>
+    <li>Normalization parity: Python <code>normalize_name()</code> ≡ SQL <code>fpi_norm()</code> (property tests).</li>
+    <li>Aggregation correctness: rebuilt aggregates on synthetic fixtures match hand-computed min/max/modal/counts.</li>
+    <li>Idempotence: rerunning <code>--masters/--dq/--aggregates</code> updates in place; no duplicates, no raw writes.</li>
+  </ul>
+
+  <h3>Open items → Phase 2</h3>
+  <ul>
+    <li><b>1,384 mandis lack coordinates</b> (states missing from the geocoding cache) — decide: extend cache vs. state-level only for those states.</li>
+    <li><b>2024 archive rows</b> live only in <code>backups/</code> — restoring them would cut missing-day % sharply; needs a data-loading decision, not code.</li>
+    <li><b>Feed stop on 2026-04-18</b> for several Karnataka commodities — ingestion follow-up.</li>
+    <li>Phase 2 gate (proposed): train mandi-level only where the pair is non-stale, non-thin and score ≥ threshold; else state-level.</li>
+  </ul>
+
+  <div class="foot">CropFresh Future Price Intelligence · Phase 1 — data foundation · 2026-11-26 ·
+  Companion docs: <code>docs/forecasting/PHASE_0_AUDIT.md</code>, <code>docs/forecasting/PHASE_1_DATA_FOUNDATION.md</code>, <code>PLAN.md §14</code></div>
+</section>
+
+</div>
+</body>
+</html>
