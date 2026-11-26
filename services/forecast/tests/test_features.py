@@ -455,7 +455,7 @@ class RealDataPipelineTest(unittest.TestCase):
 
     def test_01_ragi_karnataka(self):
         if not (self.ragi and self.ka):
-            self.skipTest("ragi/karnataka not in masters yet")
+            self.fail("ragi/karnataka missing from Phase 1 masters")
         cid, sid = self.ragi[0], self.ka[0]
         # Ragi (Finger Millet) and its spellings collapse to ONE canonical id
         self.assertEqual(
@@ -500,7 +500,7 @@ class RealDataPipelineTest(unittest.TestCase):
 
     def test_02_tomato_karnataka(self):
         if not (self.tomato and self.ka):
-            self.skipTest("tomato/karnataka not in masters yet")
+            self.fail("tomato/karnataka missing from Phase 1 masters")
         cid, sid = self.tomato[0], self.ka[0]
         built = fbuild.build(self.conn, commodities=[cid], states=[sid],
                              log=lambda m: None)

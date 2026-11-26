@@ -23,7 +23,7 @@ A feature row for `price_date = T` reads only source rows with
   tables are published in advance and carry no price information.
 - Train rows always precede validation/test rows (`spec.temporal_split`).
 
-## Feature groups (v2, 88 columns)
+## Feature groups (v2, 87 spec-validated columns)
 
 | Group | Count | Features | Latest input |
 |---|---|---|---|
