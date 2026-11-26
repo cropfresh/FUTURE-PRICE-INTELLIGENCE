@@ -7,7 +7,7 @@ holt_winters (trend + weekly seasonality), lightgbm (lag + calendar features).
 The per-series winner by MAPE is written to model_selection; engine.run_daily
 picks it up and stores it as historical_accuracy on new forecasts.
 
-Usage: /tmp/fpi-venv/bin/python scripts/backtest.py [--commodity Onion]
+Usage: .venv/bin/python (from services/forecast) scripts/backtest.py [--commodity Onion]
        [--top 200] [--folds 4]
 """
 import argparse
@@ -127,32 +127,30 @@ def backtest_series(dates, prices, folds):
     return best, summary[best], summary, folds_used, n, holdout_mape, naive_mape
 
 
-def run(commodity: str | None, top: int, folds: int) -> dict:
+def run(commodity: str | None, top: int, folds: int, recent_days: int | None = None) -> dict:
     with connect() as conn, conn.cursor() as cur:
+        recent = ("AND arrival_date >= current_date - interval '%s days'"
+                  % int(recent_days)) if recent_days else ""
         if commodity:
             cur.execute(
-                """SELECT commodity, mandi, count(*) FROM mandi_prices
-                   WHERE commodity = %s AND modal_price IS NOT NULL
+                f"""SELECT commodity, mandi, count(*) FROM mandi_prices
+                   WHERE commodity = %s AND modal_price IS NOT NULL {recent}
                    GROUP BY 1, 2 ORDER BY 3 DESC LIMIT %s""",
                 (commodity, top),
             )
         else:
             cur.execute(
-                """SELECT commodity, mandi, count(*) FROM mandi_prices
-                   WHERE modal_price IS NOT NULL
+                f"""SELECT commodity, mandi, count(*) FROM mandi_prices
+                   WHERE modal_price IS NOT NULL {recent}
                    GROUP BY 1, 2 ORDER BY 3 DESC LIMIT %s""",
                 (top,),
             )
         pairs = cur.fetchall()
         tested = no_history = gate_passing = 0
+        from app.forecasting.series import load_daily_series
         for c, m, n_obs in pairs:
-            cur.execute(
-                """SELECT arrival_date, min(modal_price)::float FROM mandi_prices
-                   WHERE commodity = %s AND mandi = %s AND modal_price IS NOT NULL
-                   GROUP BY arrival_date ORDER BY arrival_date""",
-                (c, m),
-            )
-            rows = cur.fetchall()
+            dates, prices_list, _ = load_daily_series(cur, c, m)
+            rows = list(zip(dates, prices_list))
             if len(rows) < MIN_TRAIN + HORIZON:
                 no_history += 1
                 continue
@@ -179,6 +177,27 @@ def run(commodity: str | None, top: int, folds: int) -> dict:
                  json.dumps({k: round(v, 6) for k, v in summary.items()}),
                  folds_used, n),
             )
+            # Model registry entry (validation mape = selection folds,
+            # test mape = held-out last fold; statuses per evaluation policy).
+            reg_status = ("validated" if holdout_mape is not None
+                          and naive_mape is not None
+                          and holdout_mape < naive_mape else "experimental")
+            cur.execute(
+                """INSERT INTO model_registry
+                       (model_name, model_version, training_period, validation_period,
+                        test_period, hyperparameters, features, mape, naive_mape, status)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT (model_name, model_version) DO UPDATE SET
+                     mape = EXCLUDED.mape, naive_mape = EXCLUDED.naive_mape,
+                     status = EXCLUDED.status, training_period = EXCLUDED.training_period,
+                     validation_period = EXCLUDED.validation_period,
+                     test_period = EXCLUDED.test_period""",
+                (best, "backtested-1",
+                 None, None, None, "{}", json.dumps(["lags", "calendar"]),
+                 round(mape, 6),
+                 None if naive_mape is None else round(naive_mape, 6),
+                 reg_status),
+            )
             tested += 1
             if holdout_mape is not None and holdout_mape <= GATE_MAPE:
                 gate_passing += 1
@@ -191,6 +210,8 @@ if __name__ == "__main__":
     ap.add_argument("--commodity")
     ap.add_argument("--top", type=int, default=200)
     ap.add_argument("--folds", type=int, default=4)
+    ap.add_argument("--recent-days", type=int, default=None,
+                    help="rank pairs by arrivals in the last N days (matches the daily job's serving set)")
     args = ap.parse_args()
     print(f"DB_URL set: {bool(DATABASE_URL)}")
-    print(run(args.commodity, args.top, args.folds))
+    print(run(args.commodity, args.top, args.folds, recent_days=args.recent_days))

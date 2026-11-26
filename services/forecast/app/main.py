@@ -67,9 +67,10 @@ def geo_cascade(state: str | None = None, district: str | None = None):
             cur.execute(
                 """SELECT state, count(*) FROM mandi_geo
                    WHERE state IS NOT NULL AND state <> ''
-                   GROUP BY state ORDER BY state"""
+                   GROUP BY state"""
             )
-            return {"states": [{"state": r[0], "mandis": r[1]} for r in cur.fetchall()],
+            rows = sorted(cur.fetchall(), key=lambda r: r[0])
+            return {"states": [{"state": r[0], "mandis": r[1]} for r in rows],
                     "districts": [], "mandis": []}
 
         if district is None:
@@ -79,10 +80,11 @@ def geo_cascade(state: str | None = None, district: str | None = None):
             cur.execute(
                 """SELECT district, count(*) FROM mandi_geo
                    WHERE state = %s AND district IS NOT NULL AND district <> ''
-                   GROUP BY district ORDER BY district""",
+                   GROUP BY district""",
                 [state],
             )
-            return {"states": [], "districts": [{"district": r[0], "mandis": r[1]} for r in cur.fetchall()],
+            rows = sorted(cur.fetchall(), key=lambda r: r[0])
+            return {"states": [], "districts": [{"district": r[0], "mandis": r[1]} for r in rows],
                     "mandis": []}
 
         cur.execute("SELECT 1 FROM mandi_geo WHERE state = %s LIMIT 1", [state])
@@ -111,7 +113,8 @@ def prices_current(
     limit: int = Query(50, le=500),
     offset: int = 0,
 ):
-    base = ("SELECT commodity, mandi, district, state, variety, grade, arrival_date, "
+    base = ("SELECT commodity AS commodity, mandi AS mandi, district AS district, "
+            "state AS state, variety, grade, arrival_date, "
             "min_price, max_price, modal_price FROM mandi_prices")
     conds, params = [], []
     if commodity:
@@ -173,7 +176,8 @@ def forecasts(commodity: str, mandi: str, days: int = Query(default=14, le=30)):
     with _conn() as conn, conn.cursor() as cur:
         cur.execute(
             """SELECT forecast_for_date, horizon_days, forecast_price, ci_low, ci_high,
-                      model, historical_accuracy, generated_at, stale
+                      model, historical_accuracy, generated_at, stale,
+                      evaluation_status, data_cutoff_date, aggregation_method
                FROM price_forecasts
                WHERE commodity = %s AND mandi = %s
                  AND generated_at = (SELECT max(generated_at) FROM price_forecasts
@@ -188,7 +192,8 @@ def forecasts(commodity: str, mandi: str, days: int = Query(default=14, le=30)):
     fc = [
         {"forecast_for_date": r[0].isoformat(), "horizon_days": r[1],
          "forecast_price": r[2], "ci_low": r[3], "ci_high": r[4],
-         "model": r[5], "historical_accuracy": r[6]}
+         "model": r[5], "historical_accuracy": r[6],
+         "evaluation_status": r[9]}
         for r in rows
     ]
     generated_at, stale = rows[0][7], rows[0][8]
@@ -200,6 +205,9 @@ def forecasts(commodity: str, mandi: str, days: int = Query(default=14, le=30)):
     return {
         "commodity": commodity, "mandi": mandi,
         "generated_at": generated_at.isoformat(), "stale": stale,
+        "disclaimer": ("Forecasts are estimates based on historical mandi "
+                       "prices and may be inaccurate. Do not use them as the "
+                       "sole basis for buying, selling, or storage decisions."),
         "forecasts": fc,
     }
 
@@ -244,6 +252,50 @@ def accuracy(commodity: str):
         )
         per_mandi = [{"mandi": m, "mape": float(v)} for m, v in cur.fetchall()]
     return {"commodity": commodity, "mape_last_30d": round(mape, 4), "per_mandi": per_mandi}
+
+
+@app.get("/api/v1/accuracy/summary")
+def accuracy_summary():
+    """Live + backtest accuracy at a glance (live_monitoring.md)."""
+    with _conn() as conn, conn.cursor() as cur:
+        cur.execute("""
+            SELECT count(*), avg(abs_pct_error),
+                   percentile_cont(0.5) WITHIN GROUP (ORDER BY abs_pct_error),
+                   avg(signed_pct_error),
+                   avg(CASE WHEN direction_correct THEN 1.0 ELSE 0.0 END)
+            FROM market_intel.forecast_actuals""")
+        n, mape, medape, bias, diracc = cur.fetchone()
+        cur.execute(
+            """SELECT count(*) FILTER (WHERE evaluation_status='VALIDATED'),
+                      count(*) FILTER (WHERE evaluation_status='NOT_RECOMMENDED'),
+                      count(*) FILTER (WHERE evaluation_status='UNTESTED')
+               FROM price_forecasts
+               WHERE generated_at = (SELECT max(generated_at) FROM price_forecasts)""")
+        validated, not_recommended, untested = cur.fetchone()
+        cur.execute("SELECT max(arrival_date) FROM mandi_prices")
+        (freshness,) = cur.fetchone()
+        cur.execute(
+            "SELECT max(finished_at) FROM market_intel.daily_import_log "
+            "WHERE status = 'ok'")
+        last_import = cur.fetchone()[0]
+    return {
+        "live": {
+            "evaluated_forecasts": n,
+            "live_mape": round(float(mape) * 100, 2) if mape is not None else None,
+            "median_ape_pct": round(float(medape) * 100, 2) if medape is not None else None,
+            "bias_pct": round(float(bias) * 100, 2) if bias is not None else None,
+            "directional_accuracy_pct": round(float(diracc) * 100, 2) if diracc is not None else None,
+        },
+        "served": {
+            "validated": validated, "not_recommended": not_recommended,
+            "untested": untested,
+        },
+        "data_freshness": freshness.isoformat() if freshness else None,
+        "last_successful_ingestion": last_import.isoformat() if last_import else None,
+        "disclaimer": ("Forecasts are estimates based on historical mandi "
+                       "prices and may be inaccurate. Do not use them as the "
+                       "sole basis for buying, selling, or storage decisions."),
+    }
 
 
 @app.get("/api/v1/best-price")

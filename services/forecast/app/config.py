@@ -5,7 +5,7 @@ def env(name: str, default: str | None = None) -> str | None:
     return os.environ.get(name, default)
 
 
-DATABASE_URL = env("DATABASE_URL", "postgres://cropfresh:cropfresh-dev-only@localhost:5432/market_intel")
+DATABASE_URL = env("DATABASE_URL", "postgres://cropfresh:cropfresh-dev-only@127.0.0.1:5433/market_intel")
 REDIS_URL = env("REDIS_URL", "redis://localhost:6379/0")
 DATA_GOV_API_KEY = env("DATA_GOV_API_KEY", "")
 # Bearer-style token required on every mutating /admin/* endpoint. Empty or

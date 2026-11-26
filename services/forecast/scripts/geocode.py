@@ -7,7 +7,7 @@ scale) becomes the coordinate for every mandi we hold in that district.
 Unmatched districts are left out, so transport math is only ever computed on
 real coordinates.
 
-Usage: /tmp/fpi-venv/bin/python scripts/geocode.py
+Usage: .venv/bin/python (from services/forecast) scripts/geocode.py
 """
 import json
 import os
@@ -94,7 +94,8 @@ def run() -> dict:
     for (st, dist), coord in idx.items():
         by_state.setdefault(st, {})[dist] = coord
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("""SELECT DISTINCT mandi, state, district FROM mandi_prices
+        cur.execute("""SELECT DISTINCT mandi AS mandi, state AS state,
+                       district AS district FROM mandi_prices
                        WHERE district IS NOT NULL AND district <> ''""")
         triples = cur.fetchall()
         matched = fuzzy = unmatched = 0

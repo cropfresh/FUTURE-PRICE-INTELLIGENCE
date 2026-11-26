@@ -10,8 +10,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 # make `app` importable regardless of cwd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# .env's DATABASE_URL targets docker/localhost; on this dev box (no docker)
-# force the embedded pgserver socket unless FPI_PGDATA says otherwise.
+# .env's DATABASE_URL targets the permanent compose database on
+# 127.0.0.1:5433/market_intel (durable pgdata/); fall back to it explicitly.
+# The old RAM-backed /tmp Postgres cluster is retired — never used again.
 _dotenv = Path(__file__).resolve().parents[3] / ".env"
 if _dotenv.exists():
     for _line in _dotenv.read_text().splitlines():
@@ -20,12 +21,7 @@ if _dotenv.exists():
             _k, _v = _line.split("=", 1)
             os.environ.setdefault(_k.strip(), _v.strip())
 
-# .env's DATABASE_URL targets docker/localhost; on this dev box (no docker)
-# force the embedded pgserver socket unless FPI_PGDATA says otherwise.
-if os.environ.get("FPI_FORCE_LOCAL_PG", "1") == "1":
-    os.environ["DATABASE_URL"] = "postgresql://postgres@/market_intel?host=" + os.environ.get("FPI_PGDATA", "/tmp/fpi-pgdata")
-else:
-    os.environ.setdefault("DATABASE_URL", "postgresql://postgres@/market_intel?host=/tmp/fpi-pgdata")
+os.environ.setdefault("DATABASE_URL", "postgres://cropfresh@127.0.0.1:5433/market_intel")
 os.environ.setdefault("INGEST_STATES", "Karnataka,Andhra Pradesh,Tamil Nadu")
 
 from app.db import connect, init_schema  # noqa: E402
@@ -62,7 +58,7 @@ while pages < MAX_PAGES:
     offset = res["next_offset"]
     checkpoint_path.write_text(str(offset))
     with conn.cursor() as cur:
-        cur.execute("SELECT count(*) FROM mandi_prices")
+        cur.execute("SELECT count(*) FROM public.mandi_prices")
         n = cur.fetchone()[0]
     logging.info("offset=%s fetched=%s stored=%s db_rows=%s",
                  offset, total["fetched"], total["stored"], n)
@@ -70,7 +66,7 @@ while pages < MAX_PAGES:
         break
 
 with conn.cursor() as cur:
-    cur.execute("SELECT state, count(*), count(DISTINCT commodity) FROM mandi_prices GROUP BY state")
+    cur.execute("SELECT state, count(*), count(DISTINCT commodity) FROM public.mandi_prices GROUP BY state")
     for r in cur.fetchall():
         logging.info("FINAL %s: %s rows, %s commodities", *r)
     cur.execute("SELECT count(DISTINCT commodity) FROM commodities")

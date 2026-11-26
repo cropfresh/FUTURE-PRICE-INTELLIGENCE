@@ -36,11 +36,25 @@ def main() -> None:
             time.sleep(3600)
     hour_min = os.environ.get("FPI_RUN_HOUR_IST", "6:30")
     while True:
+        hb = os.path.join(os.environ.get("FPI_LOG_DIR", "/app/logs"), "scheduler_heartbeat")
+        try:
+            os.makedirs(os.path.dirname(hb), exist_ok=True)
+            with open(hb, "w") as f:
+                f.write(str(int(time.time())))
+        except OSError:
+            pass  # heartbeat is best-effort; the job still runs
         run_at = next_run(hour_min)
         wait_s = max(1, (run_at - dt.datetime.now(IST)).total_seconds())
         log.info("next daily job at %s IST (sleeping %.0f s)", run_at.isoformat(), wait_s)
         time.sleep(wait_s)
         log.info("starting daily job")
+        hb = os.path.join(os.environ.get("FPI_LOG_DIR", "/app/logs"), "scheduler_heartbeat")
+        try:
+            os.makedirs(os.path.dirname(hb), exist_ok=True)
+            with open(hb, "w") as f:
+                f.write(str(int(time.time())))
+        except OSError:
+            pass  # heartbeat is best-effort; the job still runs
         result = subprocess.run(["bash", os.path.join(SCRIPT_DIR, "run_daily.sh")])
         log.info("daily job exit=%d", result.returncode)
 

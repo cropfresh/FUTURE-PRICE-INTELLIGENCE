@@ -81,7 +81,8 @@ def backtest_series(series) -> dict[str, dict] | None:
 
 def run(conn, states: list[str] | None = None, limit: int | None = None) -> dict:
     with conn.cursor() as cur:
-        q = ("SELECT DISTINCT commodity, mandi FROM mandi_prices WHERE modal_price IS NOT NULL")
+        q = ("SELECT DISTINCT commodity AS commodity, mandi AS mandi "
+             "FROM mandi_prices WHERE modal_price IS NOT NULL")
         args = []
         if states:
             q += " AND state = ANY(%s)"

@@ -81,7 +81,8 @@ def _nearby_mandis(conn, commodity: str, as_of: dt.date, origin: dict | None,
         cur.execute(
             f"""
             WITH recent AS (
-                SELECT mandi, max(state) AS state, max(district) AS district,
+                SELECT mandi AS mandi, max(state) AS state,
+                       max(district) AS district,
                        percentile_cont(0.5) WITHIN GROUP
                            (ORDER BY modal_price) AS modal_price,
                        min(min_price) AS min_price, max(max_price) AS max_price,

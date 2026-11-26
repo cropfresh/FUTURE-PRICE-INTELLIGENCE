@@ -189,7 +189,8 @@ def recommend(conn, commodity: str, limit: int = 10, origin: tuple | None = None
     cur.execute(
         f"""
         WITH recent AS (
-            SELECT mandi, state, district, variety, grade, arrival_date,
+            SELECT mandi AS mandi, state AS state, district AS district,
+                   variety, grade, arrival_date,
                    min_price, max_price, modal_price
             FROM mandi_prices
             WHERE commodity = %(commodity)s
@@ -221,7 +222,7 @@ def recommend(conn, commodity: str, limit: int = 10, origin: tuple | None = None
                             (SELECT count(DISTINCT arrival_date) FROM clean))
         ),
         hist AS (
-            SELECT mandi, avg(modal_price) AS avg_30d
+            SELECT mandi AS mandi, avg(modal_price) AS avg_30d
             FROM mandi_prices
             WHERE commodity = %(commodity)s
               AND arrival_date >= %(from30)s AND arrival_date <= %(as_of)s{vfilter}

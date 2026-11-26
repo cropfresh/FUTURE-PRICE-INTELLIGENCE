@@ -1,5 +1,6 @@
 import { apiGet, errorMessage, formatDate } from "@/lib/api";
 import CommoditySelect from "@/components/CommoditySelect";
+import AccuracySummaryPanel from "@/components/AccuracySummaryPanel";
 
 export const dynamic = "force-dynamic";
 
@@ -37,6 +38,8 @@ export default async function AccuracyPage({ searchParams }) {
         Measured MAPE (mean absolute percentage error) of past forecasts vs actual reported prices,
         last 30 days.
       </p>
+
+      <AccuracySummaryPanel />
 
       {commodities.length > 0 && <CommoditySelect commodities={commodities} value={commodity} />}
 

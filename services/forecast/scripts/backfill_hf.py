@@ -24,7 +24,7 @@ STATE_TABLE = "backfill_hf_state"
 BATCH = 20_000
 
 INSERT = """
-    INSERT INTO mandi_prices (commodity, mandi, state, district, variety, grade,
+    INSERT INTO public.mandi_prices (commodity, mandi, state, district, variety, grade,
                               arrival_date, min_price, max_price, modal_price, source)
     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'agmarknet-hf')
     ON CONFLICT (commodity, mandi, arrival_date, variety, grade) DO NOTHING

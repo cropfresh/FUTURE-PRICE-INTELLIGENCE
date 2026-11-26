@@ -78,7 +78,8 @@ class TestRunDailyGate(unittest.TestCase):
                                WHERE commodity = 'TestC' AND mandi = 'TestM'""")
                 for i in range(40):
                     cur.execute(
-                        """INSERT INTO mandi_prices (commodity, mandi, state, arrival_date, modal_price)
+                        """INSERT INTO mandi_prices
+                               (commodity, mandi, state, arrival_date, modal_price)
                            VALUES ('TestC', 'TestM', 'TestState', %s, %s)""",
                         (dt.date(2026, 10, 1) + dt.timedelta(days=i), 100 + i % 5))
             out = engine.run_daily(conn, horizon=7, pairs=[("TestC", "TestM")])
@@ -126,7 +127,7 @@ class TestDataHealth(unittest.TestCase):
                                VALUES ('TestC', 'TestM', 'TestState', %s, 100)""",
                             (dt.date.today() - dt.timedelta(days=40),))
             alert(conn, "unit_test", "synthetic alert")
-            h = data_health(conn)
+            h = data_health(conn, commodity="TestC", mandi="TestM")
             self.assertFalse(h["stale"], "one fresh row is not stale")
             self.assertGreaterEqual(h["max_gap_days"], 39, "40-day hole must be seen")
             self.assertTrue(h["gap_alert"])

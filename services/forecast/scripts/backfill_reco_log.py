@@ -5,7 +5,7 @@ For each of the last N days and each commodity with data that day, re-runs
 the recommendation engine against the data as it stood on that day (snapshot
 mode: recommend(..., as_of=d, log_it=True)) and stores the top-ranked mandis.
 
-Usage: /tmp/fpi-venv/bin/python scripts/backfill_reco_log.py [--days 30]
+Usage: .venv/bin/python (from services/forecast) scripts/backfill_reco_log.py [--days 30]
        [--commodities 8]
 """
 import argparse

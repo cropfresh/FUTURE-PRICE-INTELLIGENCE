@@ -8,7 +8,7 @@ a unique key are deleted first (mandi_prices, price_forecasts).
 
 Idempotent: re-running finds nothing to do.
 
-Usage: /tmp/fpi-venv/bin/python scripts/merge_commodity_names.py
+Usage: .venv/bin/python (from services/forecast) scripts/merge_commodity_names.py
 """
 import os
 import sys
@@ -31,7 +31,7 @@ PLAIN_TABLES = ["commodities", "model_selection", "recommendation_log",
 def run() -> dict:
     report = {}
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT DISTINCT commodity FROM mandi_prices")
+        cur.execute("""SELECT DISTINCT commodity FROM public.mandi_prices""")
         names = [r[0] for r in cur.fetchall()]
         # Map variant -> canonical, resolving chains (A -> B -> C becomes A -> C).
         renames = {}

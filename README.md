@@ -1,82 +1,122 @@
-# CropFresh — Future Price Intelligence (Market Intelligence module)
+# CropFresh — Market Intelligence (Future Price Intelligence)
 
-Price intelligence for Indian mandi markets: daily ingestion from data.gov.in,
-walk-forward backtested forecasts per (commodity, mandi), and a farmer-facing
-dashboard. **Advisory only** — it never touches settlement, the 0% farmer
-commission, platform margin or payment logic (AGENTS.md §6).
+Honest price forecasting for Indian mandi markets: daily ingestion from
+data.gov.in, walk-forward backtested models, and a Next.js dashboard. A
+forecast is served as VALIDATED only when it has a held-out backtest that
+beats the naive baseline inside the accuracy gate; otherwise it is labelled
+NOT_RECOMMENDED or UNTESTED.
 
-Canonical docs live in [`docs/market-intelligence/`](docs/market-intelligence/);
-live implementation status in [`PLAN.md`](PLAN.md).
+> Forecasts are estimates based on historical mandi prices and may be
+> inaccurate. Do not use them as the sole basis for buying, selling, or
+> storage decisions.
 
-## Architecture (one screen)
+## Architecture
 
 ```
-data.gov.in (mandi prices) ──┐
-NCDEX futures ───────────────┤   scheduler (06:30 IST daily)
-AMIC bulletins (MinIO/Silo) ─┘        │
-                                      ▼
-   db: TimescaleDB (Postgres 16) ◄─ api: FastAPI (port 8000)
-        │  mandi_prices / price_forecasts / model_selection / job_alerts
-        ▼
-   dashboard: Next.js 15 (port 3100) — server-side proxy to the API
+data.gov.in feed ──► daily_collect (catch-up ingest, idempotent)
+                        │
+                        ▼
+        PostgreSQL 16 + TimescaleDB  ◄── market_intel.mandi_prices (~28M rows)
+          │            │                       + price_forecasts, model_selection,
+          │            │                        model_registry, forecast_actuals,
+          │            │                        forecast_evaluations, job_alerts
+          ▼            ▼
+   FastAPI (api)   scheduler (06:30 IST, in-container)
+     │  /api/v1/prices/* /forecasts /accuracy/summary
+     │  /admin/* (X-Admin-Token), /admin/health (public aggregates)
+     ▼
+   Next.js dashboard (localhost:3100 / FPI_DASHBOARD_ORIGIN)
 ```
 
-- `services/forecast` — FastAPI API + ingestion + forecasting + daily job
-- `services/dashboard` — Next.js dashboard (`FPI_API_URL` points at the API)
-- `db/init/*.sql` — schema, applied on first `up` (004/005 are idempotent
-  migrations for existing databases)
+- **Forecast service** — `services/forecast/` (Python 3.12, FastAPI)
+- **Dashboard** — `services/dashboard/` (Next.js 15, App Router)
+- **DB** — PostgreSQL 16 + TimescaleDB, init SQL in `db/init/`
+- **Containers** — `docker-compose.yml`, run with Podman:
+  `podman compose -f docker-compose.yml up -d`
 
-## Quickstart (Podman; Docker works identically)
+## Run locally
 
 ```bash
-cp .env.example .env          # then fill in POSTGRES_PASSWORD, MINIO_ROOT_PASSWORD,
-                              # DATA_GOV_API_KEY, ADMIN_API_TOKEN (openssl rand -hex 32)
-podman compose -f docker-compose.yml up -d --build
-curl http://localhost:8000/admin/health   # db + coverage + recent alerts
-open http://localhost:3100                # dashboard
+cp .env.example .env          # then fill real values
+podman compose -f docker-compose.yml up -d
+curl http://localhost:8000/health
 ```
 
-Run the daily job once by hand (also what the `scheduler` container runs):
+API docs: http://localhost:8000/docs · Dashboard: http://localhost:3100
+
+**Database:** everything (API, scheduler, tests, scripts) uses the permanent database
+`postgres://cropfresh@127.0.0.1:5433/market_intel` — the compose db on the durable `pgdata/`
+cluster. The old temporary `/tmp` Postgres cluster was removed 2026-11-26; never read from it.
+
+## Run tests
 
 ```bash
-podman compose -f docker-compose.yml run --rm scheduler python scripts/run_daily.sh
-```
-
-## Hosting shape (FPI-003)
-
-- Every service has `restart: unless-stopped`; the scheduler runs **inside the
-  API image** (`scripts/scheduler.py`, `FPI_RUN_HOUR_IST=6:30`).
-- Failures land in `job_alerts` and surface at `GET /admin/health`
-  (`coverage`, `recent_alerts`); no shell access needed to see an outage.
-- Data health (stale feed, date gaps, mandi-name spelling splits):
-  `python scripts/data_health.py` (exit 1 + a job_alerts row when unhealthy).
-- Backups: `services/forecast/scripts/backup.sh` (pg_dump → gzip →
-  `backups/`, keeps 14; schedule via host cron). Restore:
-  `gunzip -c <dump>.sql.gz | psql "$DATABASE_URL"`.
-- Rollback: `podman compose down` → fix → `up -d --build`; the db volume is
-  untouched by rebuilds. Keep the previous image tag to retag if a build is bad.
-- Secrets come from the environment/`.env` only; `CORS_ORIGINS` lists the
-  browser origins allowed to call the API.
-
-## Development
-
-```bash
-# API tests (unittest; a local Postgres on 5433 must be reachable)
 cd services/forecast
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-DATABASE_URL=postgresql://cropfresh:...@localhost:5433/market_intel \
-  .venv/bin/python -m unittest discover -s tests -t . -v
-
-# Dashboard
-cd services/dashboard && npm ci && npm run build
+.venv/bin/python -m unittest discover -s tests -t .
 ```
 
-CI (`.github/workflows/ci.yml`) runs the forecast tests against a
-TimescaleDB service container, builds the dashboard, and lints the compose
-file and Dockerfiles.
+## Run the daily import (manual catch-up)
 
-Honest-score note: the served gate reads the **held-out** backtest MAPE
-(`model_selection.holdout_mape`, final fold, never used for model selection)
-against the seasonal-naive baseline (`naive_mape`); pairs with no held-out
-score are not served (opt in with `FPI_SERVE_UNGATED=1`). Forecasts can fall —
-the old non-decreasing clamp is gone (FPI-003).
+```bash
+bash scripts/daily_collect.sh
+```
+
+Fetches `MAX(arrival_date)+1 → today`, re-fetches the last 3 days, upserts
+into `market_intel.mandi_prices`, logs to `market_intel.daily_import_log`.
+Idempotent — safe to rerun.
+
+## Run forecasts
+
+```bash
+cd services/forecast
+.venv/bin/python -m app.forecasting.run          # generate + store forecasts
+.venv/bin/python scripts/backtest.py --top 500   # honest backtest + registry
+.venv/bin/python scripts/evaluate_live.py        # forecast-vs-actual monitoring
+.venv/bin/python scripts/data_quality.py         # data-quality checks + alerts
+```
+
+## Deploy
+
+See `docs/forecast/deployment_runbook.md` (start, health, manual runs,
+restore, rollback). All compose services run `restart: unless-stopped` with
+health checks; the scheduler runs inside compose, not laptop cron.
+
+## Database schema
+
+- `market_intel.mandi_prices` — historical daily prices (main table)
+- `public.mandi_prices` — older 8.2M-row table, kept until decommissioned
+- `public.price_forecasts` — served forecasts with `evaluation_status`
+  (VALIDATED / NOT_RECOMMENDED / UNTESTED), `model_version`,
+  `data_cutoff_date`, `aggregation_method`
+- `public.validated_price_forecasts` — view: gate-passing rows only
+- `public.model_selection` — per-pair validation/holdout/naive MAPE
+- `public.model_registry` — model versions, periods, statuses
+- `market_intel.forecast_actuals` — live forecast-vs-actual evaluations
+- `market_intel.pipeline_alerts`, `public.job_alerts` — operational alerts
+- `public.daily_import_log` — ingestion run history
+
+Full column detail: `db/init/*.sql`; forecast docs: `docs/forecast/`.
+
+## API endpoints (selection)
+
+- `GET /api/v1/commodities`, `/prices/current`, `/prices/history`
+- `GET /api/v1/forecasts?commodity=&mandi=&days=` — includes
+  `evaluation_status` per horizon and the accuracy disclaimer
+- `GET /api/v1/accuracy/summary` — live MAPE, counts, data freshness
+- `GET /api/v1/geo/cascade`, `/crop-view` (FPI-002)
+- `GET /admin/health` (public aggregates), `/admin/*` mutations (token)
+
+## Backup and restore
+
+```bash
+bash services/forecast/scripts/backup.sh    # verified gzip dump + retention
+DATABASE_URL=... bash services/forecast/scripts/restore.sh backups/fpi-db-<stamp>.sql.gz
+```
+
+Keeps 7 daily, 4 weekly, 3 monthly; every dump is integrity- and size-checked.
+
+## Known limitations
+
+See `docs/forecast/known_limitations.md` — notably the unfillable
+Apr–Nov 2026 source gap, UNTESTED pairs on short history, and that live
+monitoring needs 2–4 weeks before "production-ready" claims.

@@ -32,7 +32,7 @@ def canonical_commodity(name: str) -> str:
     return s.strip()
 
 UPsert = """
-INSERT INTO mandi_prices
+INSERT INTO public.mandi_prices
     (commodity, mandi, state, district, variety, grade, arrival_date,
      min_price, max_price, modal_price, source)
 VALUES (%(commodity)s, %(mandi)s, %(state)s, %(district)s, %(variety)s, %(grade)s,

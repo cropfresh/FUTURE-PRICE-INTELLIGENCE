@@ -151,19 +151,12 @@ def best_model_for(conn, commodity: str, mandi: str) -> tuple[str | None, float 
 
 
 def load_series(conn: psycopg.Connection, commodity: str, mandi: str) -> list[tuple]:
+    # Single shared loader (app.forecasting.series) — the served series and the
+    # backtested series are the same data by construction, not by convention.
+    from app.forecasting.series import load_daily_series
     with conn.cursor() as cur:
-        cur.execute(
-            # One price per mandi-day (daily minimum modal price) — this MUST
-            # match scripts/backtest.py so the served series and the tested
-            # series are the same data (FPI-003).
-            """SELECT arrival_date, min(modal_price)::float AS modal_price
-               FROM mandi_prices
-               WHERE commodity = %s AND mandi = %s AND modal_price IS NOT NULL
-               GROUP BY arrival_date
-               ORDER BY arrival_date""",
-            (commodity, mandi),
-        )
-        return cur.fetchall()
+        dates, prices, _ = load_daily_series(cur, commodity, mandi)
+    return list(zip(dates, prices))
 
 
 def forecast_series(series: list[tuple], horizon: int = HORIZON_DAYS,
@@ -199,9 +192,29 @@ def forecast_series(series: list[tuple], horizon: int = HORIZON_DAYS,
             forecasts = window + step * np.arange(1, horizon + 1)
 
     out = []
-    # Floor at 0 only. No non-decreasing accumulate: real prices fall, and a
-    # forecast that cannot fall understates downside risk (FPI-003).
-    for i, f in enumerate(np.maximum(forecasts, 0.0)):
+    # Floor at 0 only. No monotonic accumulate by default: real prices fall,
+    # and a forecast that cannot fall understates downside risk (FPI-003).
+    # FPI_CONSTRAINT (FPI-003+ / forecast-overhaul):
+    #   "none" (default)      — raw model output, decreases allowed
+    #   "daily_pct"           — clamp each day's change vs previous day to
+    #                           +/- FPI_MAX_DAILY_PCT (e.g. 15)
+    #   "range_floor_ceiling" — clamp within [min,max] of the last
+    #                           FPI_RANGE_WINDOW observed prices
+    constraint = os.environ.get("FPI_CONSTRAINT", "none")
+    daily_pct = float(os.environ.get("FPI_MAX_DAILY_PCT", "15")) / 100.0
+    range_window = int(os.environ.get("FPI_RANGE_WINDOW", "30"))
+    if constraint == "daily_pct":
+        clamped = [max(forecasts[0], 0.0)]
+        for f in forecasts[1:]:
+            prev = clamped[-1]
+            clamped.append(max(min(f, prev * (1 + daily_pct)),
+                               prev * (1 - daily_pct), 0.0))
+        forecasts = np.array(clamped)
+    elif constraint == "range_floor_ceiling":
+        recent = prices[-min(range_window, len(prices)):]
+        forecasts = np.clip(forecasts, float(recent.min()), float(recent.max()))
+    forecasts = np.maximum(forecasts, 0.0)
+    for i, f in enumerate(forecasts):
         d = last_date + dt.timedelta(days=i + 1)
         ci = 1.96 * residual_std * ((i + 1) ** 0.5)
         out.append({
@@ -274,7 +287,8 @@ def run_daily(conn: psycopg.Connection, horizon: int | None = None,
     if pairs is None:
         with conn.cursor() as cur:
             cur.execute(
-                """SELECT DISTINCT commodity, mandi FROM mandi_prices
+                """SELECT DISTINCT commodity AS commodity, mandi AS mandi
+                   FROM mandi_prices
                    WHERE modal_price IS NOT NULL""")
             pairs = cur.fetchall()
 
@@ -301,19 +315,30 @@ def run_daily(conn: psycopg.Connection, horizon: int | None = None,
             continue
         mape = backtest_mape  # None for explicitly-ungated pairs: no fake fallback
         stored_model = model_name or "holt-winters"
+        from app.forecasting.series import describe_method
+        eval_status = "VALIDATED" if (mape is not None and mape <= GATE_MAPE) else (
+            "NOT_RECOMMENDED" if mape is not None else "UNTESTED")
         with conn.cursor() as cur:
             for f in fcs:
+                # Validation: finite, non-negative, future dates only.
+                if not (np.isfinite(f["forecast_price"]) and f["forecast_price"] >= 0
+                        and f["forecast_for_date"] > series[-1][0]):
+                    raise ValueError(f"invalid forecast {f} for {commodity}/{mandi}")
                 cur.execute(
                     """INSERT INTO price_forecasts
                            (commodity, mandi, forecast_for_date, horizon_days,
                             forecast_price, ci_low, ci_high, model,
-                            model_version, historical_accuracy, generated_at, stale)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, false)
+                            model_version, historical_accuracy, generated_at, stale,
+                            data_cutoff_date, aggregation_method,
+                            forecast_generated_at, evaluation_status)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, false,
+                               %s, %s, %s, %s)
                        ON CONFLICT (commodity, mandi, forecast_for_date, generated_at)
                        DO NOTHING""",
                     (commodity, mandi, f["forecast_for_date"], f["horizon_days"],
                      f["forecast_price"], f["ci_low"], f["ci_high"],
-                     stored_model, "backtested-1", mape, now),
+                     stored_model, "backtested-1", mape, now,
+                     series[-1][0], describe_method(), now, eval_status),
                 )
         generated += 1
     evaluated = evaluate_yesterday(conn)

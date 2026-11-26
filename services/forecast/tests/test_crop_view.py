@@ -27,10 +27,36 @@ def _a_commodity():
     conn = psycopg.connect(os.environ.get("DATABASE_URL", DATABASE_URL_ENV["DATABASE_URL"]))
     try:
         with conn.cursor() as cur:
+            # A reportable commodity needs all four the crop view requires:
+            # fresh arrivals, geo coordinates, a stored forecast, and a
+            # passing held-out gate — the same bar the view applies.
             cur.execute(
-                """SELECT commodity FROM mandi_prices
-                   WHERE arrival_date >= current_date - 7
-                   GROUP BY commodity ORDER BY count(*) DESC LIMIT 1""")
+                """SELECT f.commodity, count(DISTINCT f.mandi) AS n
+                   FROM price_forecasts f
+                   JOIN mandi_geo g ON g.mandi = f.mandi
+                   JOIN mandi_prices p
+                     ON p.commodity = f.commodity AND p.mandi = f.mandi
+                    AND p.arrival_date >= current_date - 7 AND p.modal_price > 0
+                   JOIN model_selection ms
+                     ON ms.commodity = f.commodity AND ms.mandi = f.mandi
+                    AND ms.holdout_mape IS NOT NULL AND ms.holdout_mape <= 0.12
+                   WHERE f.generated_at::date >= (
+                       SELECT max(arrival_date) FROM mandi_prices
+                       WHERE commodity = f.commodity)
+                   GROUP BY f.commodity ORDER BY n DESC LIMIT 1""")
+            row = cur.fetchone()
+            if row:
+                return row[0]
+            # Fallback: fresh+geo+forecast only (pre-backtest db).
+            cur.execute(
+                """SELECT f.commodity FROM price_forecasts f
+                   JOIN mandi_geo g ON g.mandi = f.mandi
+                   JOIN mandi_prices p
+                     ON p.commodity = f.commodity AND p.mandi = f.mandi
+                    AND p.arrival_date >= current_date - 7 AND p.modal_price > 0
+                   GROUP BY f.commodity
+                   ORDER BY count(DISTINCT f.mandi) DESC
+                   LIMIT 1""")
             row = cur.fetchone()
         return row[0] if row else None
     finally:
@@ -91,13 +117,40 @@ class TestCropViewValidation(unittest.TestCase):
         self.assertEqual(r.status_code, 422)
 
 
+def _a_state(commodity):
+    """State with the most REPORTABLE (forecasted + gate-passing) pairs,
+    the same bar the crop view applies before it serves a mandi."""
+    import psycopg
+    conn = psycopg.connect(os.environ.get("DATABASE_URL", DATABASE_URL_ENV["DATABASE_URL"]))
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT g.state, count(*) AS n FROM price_forecasts f
+                   JOIN mandi_geo g ON g.mandi = f.mandi
+                   JOIN model_selection ms ON ms.commodity = f.commodity
+                        AND ms.mandi = f.mandi
+                   WHERE f.commodity = %s
+                     AND ms.holdout_mape IS NOT NULL
+                     AND ms.holdout_mape <= 0.12
+                     AND f.generated_at >= (
+                         SELECT max(arrival_date) FROM mandi_prices
+                         WHERE commodity = f.commodity)
+                   GROUP BY g.state ORDER BY n DESC LIMIT 1""", (commodity,))
+            row = cur.fetchone()
+        return row[0] if row else None
+    finally:
+        conn.close()
+
+
 class TestCropViewHappyPath(unittest.TestCase):
     def test_happy_path_shape(self):
         commodity = _a_commodity()
         self.assertIsNotNone(commodity, "no fresh data in dev DB")
+        state = _a_state(commodity)
+        self.assertIsNotNone(state, "no geo-located forecast for any fresh commodity")
         r = _client().get("/api/v1/crop-view", params={
             "commodity": commodity, "days": 7,
-            "state": "Andhra Pradesh"})
+            "state": state})
         self.assertEqual(r.status_code, 200, r.text)
         body = r.json()
         for key in ("commodity", "as_of", "days_requested", "nearby",
@@ -121,9 +174,11 @@ class TestCropViewHappyPath(unittest.TestCase):
     def test_days_30_rows_capped(self):
         commodity = _a_commodity()
         self.assertIsNotNone(commodity, "no fresh data in dev DB")
+        state = _a_state(commodity)
+        self.assertIsNotNone(state, "no geo-located forecast for any fresh commodity")
         r = _client().get("/api/v1/crop-view",
                           params={"commodity": commodity, "days": 30,
-                                  "state": "Andhra Pradesh"})
+                                  "state": state})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertGreater(len(r.json()["nearby"]), 0,
                            "expected reportable mandis for a fresh commodity")

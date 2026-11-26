@@ -29,27 +29,54 @@ def alert(conn: psycopg.Connection, job: str, message: str,
 
 
 def data_health(conn: psycopg.Connection, stale_days: int = 2,
-                max_gap_days: int = 3) -> dict:
+                max_gap_days: int = 3, commodity: str | None = None,
+                mandi: str | None = None) -> dict:
     """Coverage summary. `days_behind` > stale_days or `max_gap_days` above
-    threshold means the feed stopped (the April–November hole class)."""
+    threshold means the feed stopped (the April–November hole class).
+
+    With both `commodity` and `mandi`, scope coverage and gap checks to that
+    single pair (per-pair drill-down); default is the whole-feed view.
+    """
+    scoped = commodity is not None and mandi is not None
     with conn.cursor() as cur:
-        cur.execute(
-            """SELECT max(arrival_date), min(arrival_date), count(*),
-                      count(DISTINCT (commodity, mandi))
-               FROM mandi_prices WHERE modal_price IS NOT NULL"""
-        )
+        if scoped:
+            cur.execute(
+                """SELECT max(arrival_date), min(arrival_date), count(*),
+                          count(DISTINCT (commodity, mandi))
+                   FROM mandi_prices
+                   WHERE commodity = %s AND mandi = %s
+                     AND modal_price IS NOT NULL""",
+                (commodity, mandi),
+            )
+        else:
+            cur.execute(
+                """SELECT max(arrival_date), min(arrival_date), count(*),
+                          count(DISTINCT (commodity, mandi))
+                   FROM mandi_prices WHERE modal_price IS NOT NULL"""
+            )
         latest, earliest, rows, pairs = cur.fetchone()
         # Largest gap between consecutive arrival dates anywhere in the feed
         # over the trailing 180 days (whole-feed view; per-pair gaps are noisy
         # because mandis do not report every day).
-        cur.execute(
-            """SELECT max(gap) FROM (
-                   SELECT arrival_date
-                        - lag(arrival_date) OVER (ORDER BY arrival_date) AS gap
-                   FROM (SELECT DISTINCT arrival_date FROM mandi_prices
-                         WHERE arrival_date >= current_date - interval '180 days') d
-               ) g"""
-        )
+        if scoped:
+            cur.execute(
+                """SELECT max(gap) FROM (
+                       SELECT arrival_date
+                            - lag(arrival_date) OVER (ORDER BY arrival_date) AS gap
+                       FROM (SELECT DISTINCT arrival_date FROM mandi_prices
+                             WHERE commodity = %s AND mandi = %s) d
+                   ) g""",
+                (commodity, mandi),
+            )
+        else:
+            cur.execute(
+                """SELECT max(gap) FROM (
+                       SELECT arrival_date
+                            - lag(arrival_date) OVER (ORDER BY arrival_date) AS gap
+                       FROM (SELECT DISTINCT arrival_date FROM mandi_prices
+                             WHERE arrival_date >= current_date - interval '180 days') d
+                   ) g"""
+            )
         max_gap = cur.fetchone()[0]
         # Mandi names that differ only by spacing/punctuation/case: the same
         # market entered two ways, which splits its series in two.
