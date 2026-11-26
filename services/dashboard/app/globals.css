@@ -158,3 +158,88 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .best-row { background: var(--accent-soft, #e8f7ee); font-weight: 600; }
 td.pos { color: var(--accent); }
 td.neg { color: var(--err); }
+
+/* Location-aware forecast page (FPI-004) */
+.grid-2 { display: grid; grid-template-columns: 1fr; gap: 12px; }
+.grid-3 { display: grid; grid-template-columns: 1fr; gap: 12px; margin: 10px 0; }
+@media (min-width: 640px) {
+  .grid-2 { grid-template-columns: 1fr 1fr; }
+  .grid-3 { grid-template-columns: 1fr 1fr 1fr; }
+}
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.field span { color: var(--muted); font-weight: 600; }
+.field select {
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+  font-size: 16px; background: #fff; min-height: 44px;
+}
+
+.kn { color: var(--muted); font-size: 12px; font-weight: 500; }
+
+/* Commodity search */
+.search-box { position: relative; max-width: 460px; }
+.search-box > input {
+  width: 100%; padding: 12px; border: 1px solid var(--line);
+  border-radius: 10px; font-size: 16px; background: #fff;
+}
+.search-list {
+  position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; right: 0;
+  margin: 0; padding: 4px; list-style: none; background: var(--card);
+  border: 1px solid var(--line); border-radius: 10px;
+  max-height: 320px; overflow-y: auto; box-shadow: 0 8px 20px rgba(29, 43, 34, 0.12);
+}
+.search-list button {
+  display: flex; justify-content: space-between; gap: 8px; width: 100%;
+  padding: 11px 10px; border: 0; border-radius: 8px; background: none;
+  font: inherit; color: var(--ink); text-align: left; cursor: pointer;
+}
+.search-list button:hover, .search-list button:focus-visible { background: var(--accent-soft); }
+.search-meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.search-none { padding: 10px; color: var(--muted); }
+.picked { margin: 8px 0 0; font-size: 14px; }
+
+.geo-btn {
+  display: inline-flex; align-items: center; gap: 8px; padding: 11px 16px;
+  min-height: 44px; margin: 2px 0 6px; border: 1px solid var(--accent);
+  border-radius: 10px; background: var(--accent-soft); color: var(--accent);
+  font-weight: 600; font-size: 15px; cursor: pointer;
+}
+.geo-btn:hover { background: #d5ecdf; }
+
+.chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.chip {
+  padding: 10px 18px; min-height: 44px; border: 1px solid var(--line);
+  border-radius: 999px; background: #fff; color: var(--ink);
+  font-weight: 600; font-size: 14px; cursor: pointer;
+}
+.chip:hover { border-color: var(--accent); }
+.chip-on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+.warn-note {
+  background: var(--warn-bg); color: var(--warn); border-radius: 10px;
+  padding: 10px 14px; font-size: 14px; margin: 0 0 12px;
+}
+
+.best-card { border-left: 6px solid var(--accent); }
+.best-label { margin: 0; color: var(--muted); font-size: 13px; font-weight: 600; }
+.best-price { margin: 2px 0; font-size: 34px; font-weight: 800; color: var(--accent); }
+.best-price .per { font-size: 14px; font-weight: 500; color: var(--muted); }
+.best-meta { margin: 0; font-size: 14px; }
+
+.mandi-list { list-style: none; margin: 0; padding: 0; }
+.mandi-row {
+  display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center;
+  justify-content: space-between; padding: 11px 4px;
+  border-bottom: 1px solid var(--line); min-height: 44px;
+}
+.mandi-name { display: flex; flex-direction: column; min-width: 150px; }
+.mandi-district { color: var(--muted); font-size: 12px; }
+.mandi-num { display: flex; flex-direction: column; align-items: flex-end; }
+.mandi-num .price { font-weight: 700; font-variant-numeric: tabular-nums; }
+.mandi-num .date, .mandi-num .dist { color: var(--muted); font-size: 12px; }
+.mandi-side { display: flex; gap: 8px; align-items: center; }
+.change { font-weight: 600; font-variant-numeric: tabular-nums; }
+.change.pos { color: var(--accent); }
+.change.neg { color: var(--err); }
+
+.src-note { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+.updated { color: var(--muted); font-size: 12px; }
