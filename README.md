@@ -61,6 +61,20 @@ cd services/forecast
 bash scripts/daily_collect.sh
 ```
 
+## Rebuild the Phase 1 data foundation (masters, data quality, aggregates)
+
+```bash
+cd services/forecast
+DATABASE_URL="postgres://cropfresh:<POSTGRES_PASSWORD from .env>@localhost:5433/market_intel" \
+  .venv/bin/python scripts/phase1_build.py --all
+```
+
+Steps: `--masters` (state/district/commodity/mandi masters + aliases),
+`--dq` (per commodity-mandi data-quality rows and scores), `--aggregates`
+(daily per-mandi price aggregates), `--report` (coverage report). All steps
+are additive and idempotent; raw `mandi_prices` rows are never modified. See
+`docs/forecasting/PHASE_1_DATA_FOUNDATION.md`.
+
 Fetches `MAX(arrival_date)+1 → today`, re-fetches the last 3 days, upserts
 into `market_intel.mandi_prices`, logs to `market_intel.daily_import_log`.
 Idempotent — safe to rerun.
