@@ -14,6 +14,7 @@ Confidence labels come ONLY from real backtest data (ticket §3.4):
 import datetime as dt
 
 from app.forecasting import engine
+from app.recommend import _haversine_km
 
 LOOKBACK_DAYS = 30
 # Same adaptive evidence filter as recommend.py: need MIN_REPORTING_DAYS
@@ -33,6 +34,62 @@ def confidence_label(days: int, mape: float | None) -> dict:
             return {"label": label, "mape_pct": round(mape * 100, 1),
                     "basis": "backtest"}
     return {"label": "gated", "mape_pct": round(mape * 100, 1), "basis": "backtest"}
+
+
+def _selection_latest(conn, commodity: str, origin: dict | None,
+                      state: str | None, district: str | None,
+                      radius_km: int) -> dt.date | None:
+    """Latest arrival inside the selection's scope, ignoring the 30-day
+    lookback — so an empty view can say *why* it is empty, and since when."""
+    params = {"commodity": commodity}
+    if origin:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT mandi, max(arrival_date) FROM mandi_prices
+                   WHERE commodity = %(commodity)s GROUP BY mandi""", params)
+            rows = cur.fetchall()
+            cur.execute("SELECT mandi, lat, lon FROM mandi_geo")
+            geo = {m: (float(la), float(lo)) for m, la, lo in cur.fetchall()
+                   if la is not None and lo is not None}
+        latest = None
+        for mandi, arr in rows:
+            g = geo.get(mandi)
+            if arr is None or g is None:
+                continue
+            if _haversine_km(origin["lat"], origin["lon"], g[0], g[1]) <= radius_km:
+                latest = arr if latest is None or arr > latest else latest
+        return latest
+    where = "commodity = %(commodity)s"
+    if state:
+        where += " AND state = %(state)s"
+        params["state"] = state
+    if district:
+        where += " AND district = %(district)s"
+        params["district"] = district
+    with conn.cursor() as cur:
+        cur.execute(
+            f"SELECT max(arrival_date) FROM mandi_prices WHERE {where}", params)
+        return cur.fetchone()[0]
+
+
+def _empty_selection_notice(commodity: str, scope_label: str,
+                            sel_latest: dt.date | None,
+                            as_of: dt.date) -> str:
+    """Truthful explanation for an empty crop view; never hides the gap."""
+    if sel_latest is None:
+        return (f"No {commodity} arrivals found for {scope_label} in the "
+                f"database — the source feed has never reported this "
+                f"commodity here (or no mandi in range is geo-located).")
+    if (as_of - sel_latest).days >= LOOKBACK_DAYS:
+        return (f"No reportable mandis for {scope_label}: the source feed has "
+                f"not reported {commodity} here since {sel_latest.isoformat()} "
+                f"({(as_of - sel_latest).days} days before the freshest data, "
+                f"{as_of.isoformat()}, from other markets) — a reporting gap, "
+                f"not necessarily an empty market.")
+    return (f"No reportable mandis for {scope_label}: arrivals exist through "
+            f"{sel_latest.isoformat()}, but no mandi has geo coordinates, "
+            f"enough recent reporting days, and a forecast passing the "
+            f"{engine.GATE_MAPE:.0%} held-out accuracy gate.")
 
 
 def _resolve_origin(conn, lat: float | None, lon: float | None,
@@ -226,6 +283,17 @@ def crop_view(conn, commodity: str, days: int = 7,
     use_origin = origin is not None
     cands = _nearby_mandis(conn, commodity, as_of, origin if use_origin else None,
                            state, district, radius_km)
+    # Staleness is judged on the selection's own latest arrival, not the
+    # commodity's global max — a state the feed stopped covering must not
+    # inherit freshness from other markets (AGENTS.md rule 2).
+    sel_latest = _selection_latest(conn, commodity, origin if use_origin else None,
+                                   state, district, radius_km)
+    scope_label = (f"{radius_km} km of {origin.get('mandi') or 'your location'}"
+                   if use_origin else
+                   f"{district} ({state})" if district and state else
+                   state or district or "this selection")
+    sel_days_behind = ((dt.date.today() - sel_latest).days
+                       if sel_latest else None)
     gated, nearby = [], []
     for c in cands:
         days_behind = (as_of - c["arrival_date"]).days
@@ -255,7 +323,7 @@ def crop_view(conn, commodity: str, days: int = 7,
         nearby.sort(key=lambda e: (e["net_price"] is None, -(e["net_price"] or 0)))
     for i, e in enumerate(nearby):
         e["rank"] = i + 1
-    return {
+    result = {
         "commodity": commodity,
         "as_of": as_of.isoformat(),
         "days_requested": days,
@@ -265,7 +333,17 @@ def crop_view(conn, commodity: str, days: int = 7,
         "no_data": [{"mandi": m, "reason": "mandi name not geo-matched"}
                     for m in unmatched],
         "gated": gated,
-        "data_currency": {"latest_arrival": as_of.isoformat(),
-                          "stale": (dt.date.today() - as_of).days > STALE_DAYS,
+        "data_currency": {"latest_arrival": sel_latest.isoformat()
+                          if sel_latest else None,
+                          "stale": sel_latest is None
+                          or sel_days_behind > STALE_DAYS,
+                          "days_behind": sel_days_behind,
+                          "commodity_latest_arrival": as_of.isoformat(),
                           "generated_at": now},
     }
+    if not nearby:
+        # Never a bare "no reportable mandis": say when the feed last
+        # reported this commodity in scope, and what else was checked.
+        result["notice"] = _empty_selection_notice(
+            commodity, scope_label, sel_latest, as_of)
+    return result

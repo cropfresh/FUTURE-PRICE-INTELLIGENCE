@@ -207,6 +207,62 @@ class TestCropViewHappyPath(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_stale_scope_and_empty_notice(self):
+        """Regression (2026-11-26): Tomato+Karnataka rendered a bare
+        "No reportable mandis" — data_currency showed the commodity's global
+        freshest market (stale=false) while the selection's own arrivals had
+        stopped. Staleness must be judged on the selection's scope, and an
+        empty view must carry a notice saying since when the feed went quiet."""
+        import datetime as dt
+
+        import psycopg
+        conn = psycopg.connect(os.environ.get("DATABASE_URL", DATABASE_URL_ENV["DATABASE_URL"]))
+        try:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT c.commodity, c.state, c.latest, g.latest
+                    FROM (SELECT commodity, state, max(arrival_date) latest
+                          FROM mandi_prices GROUP BY 1, 2) c
+                    JOIN (SELECT commodity, max(arrival_date) latest
+                          FROM mandi_prices GROUP BY 1) g USING (commodity)
+                    WHERE c.latest < g.latest
+                    ORDER BY c.latest, c.commodity LIMIT 1""")
+                row = cur.fetchone()
+            self.assertIsNotNone(
+                row, "no state lags its commodity's freshest market")
+            commodity, state, sel_latest, global_latest = row
+            r = _client().get("/api/v1/crop-view", params={
+                "commodity": commodity, "state": state, "days": 7})
+            self.assertEqual(r.status_code, 200, r.text)
+            body = r.json()
+            cur_out = body["data_currency"]
+            self.assertEqual(cur_out["latest_arrival"], sel_latest.isoformat(),
+                             "staleness must use the selection's own latest "
+                             "arrival, not the commodity's global max")
+            self.assertEqual(cur_out["commodity_latest_arrival"],
+                             global_latest.isoformat())
+            self.assertTrue(cur_out["stale"],
+                            "a selection the feed stopped covering is stale")
+            self.assertEqual(cur_out["days_behind"],
+                             (dt.date.today() - sel_latest).days)
+            if not body["nearby"]:
+                self.assertIn("notice", body,
+                              "an empty crop view must explain itself")
+                self.assertIn(sel_latest.isoformat(), body["notice"])
+        finally:
+            conn.close()
+
+    def test_tomato_karnataka_empty_has_notice(self):
+        """The user-reported case: whatever the data state, an empty
+        Tomato+Karnataka view is never silent."""
+        r = _client().get("/api/v1/crop-view", params={
+            "commodity": "Tomato", "state": "Karnataka", "days": 7})
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        if not body["nearby"]:
+            self.assertIn("notice", body)
+            self.assertTrue(body["notice"].strip())
+
 
 class TestForecastBlockFailClosed(unittest.TestCase):
     """FPI-003: forecasts without a held-out backtest score are hidden."""

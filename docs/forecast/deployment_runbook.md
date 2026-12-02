@@ -1,8 +1,12 @@
 # Deployment runbook
 
 **STATUS:** APPROVED - implemented
-**LAST UPDATED:** 2026-11-25
-**STATUS EVIDENCE:** docker-compose.yml (6 services, all `restart: unless-stopped`, healthchecks); `services/forecast/scripts/backup.sh` verified 2026-11-25 (918 MB dump, gunzip -t passed).
+**LAST UPDATED:** 2026-11-30
+**STATUS EVIDENCE:** docker-compose.yml (6 services, all `restart: unless-stopped`, healthchecks); `services/forecast/scripts/backup.sh` verified 2026-11-25 (918 MB dump, gunzip -t passed). 2026-11-30: corrected the health endpoint (`/admin/health`, not `/health`), the backup ownership note (host cron/manual; the scheduler does not call `backup.sh`), the daily command (`services/forecast/scripts/run_daily.sh`), and the retention note (the base script prunes only >3 months; the cloud wrapper enforces 7/4/3). Cloud VM deploy: see `cloud-deployment-nirvana.md`.
+
+> This runbook covers the local Podman/Docker stack. For a cloud VM (Nirvana
+> Labs, HTTPS, PG18 restore, offsite backups), use
+> [`cloud-deployment-nirvana.md`](cloud-deployment-nirvana.md).
 
 ## Prerequisites
 
@@ -26,25 +30,23 @@ after a reboot. The scheduler runs the daily job at `FPI_RUN_HOUR_IST`
 ## Check health
 
 ```
-curl -s http://localhost:8000/health            # API
-curl -s http://localhost:8000/admin/health      # aggregates (public)
+curl -s http://localhost:8000/admin/health      # API + DB aggregates (public)
 curl -s http://localhost:3100 -o /dev/null -w '%{http_code}\n'   # dashboard
 podman compose -f docker-compose.yml logs --tail=50 scheduler
 ```
 
-Health checks (db `pg_isready`, API `/health`, scheduler heartbeat < 26 h,
+Health checks (db `pg_isready`, API `/admin/health`, scheduler heartbeat < 26 h,
 dashboard HTTP) are declared in docker-compose.yml; `ps` shows their status.
 
 ## Manual data update (catch up missed days)
 
 ```
-bash scripts/daily_collect.sh
+bash services/forecast/scripts/run_daily.sh
 ```
 
-Fetches from `MAX(arrival_date) + 1 day` through today, re-fetches the last
-3 days to catch late/corrected source rows, writes to
-`market_intel.mandi_prices`, and logs the run in `market_intel.daily_import_log`.
-Safe to run repeatedly (idempotent upsert).
+Fetches the latest feed (from offset 0, idempotent upsert), refreshes
+forecasts, archives expired forecast rows, and runs data-health checks. Safe to
+run repeatedly.
 
 ## Run forecasts manually
 
@@ -84,11 +86,12 @@ the URL before running.
 2. Restore the previous image tag (images are tagged per release; rebuild the
    old commit: `git checkout <last-good-commit> && podman compose build api`)
 3. If data changed, restore the pre-release backup (see above)
-4. Re-run the daily job and confirm `/health` and `/admin/health` are green
+4. Re-run the daily job and confirm `/admin/health` is green
 
 ## Backups
 
-`services/forecast/scripts/backup.sh` (run by the scheduler daily and/or host
-cron) writes verified gzip dumps to `backups/`, keeping 7 daily, 4 weekly and
-3 monthly copies. Integrity is verified with `gunzip -t` plus a minimum-size
-check on every run.
+`services/forecast/scripts/backup.sh` (run manually or by a host cron; the
+scheduler does not call it) writes verified gzip dumps to `backups/`. Integrity
+is verified with `gunzip -t` plus a minimum-size check on every run. The base
+script only deletes dumps older than 3 months; the cloud wrapper
+`deploy/nirvana/prune-backups.sh` enforces 7 daily / 4 weekly / 3 monthly.

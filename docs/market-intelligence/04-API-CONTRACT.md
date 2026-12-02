@@ -5,7 +5,8 @@
 **Version:** 1.0 (FastAPI, auto OpenAPI at `/docs`)
 **Date:** 2026-11-20
 **STATUS:** APPROVED - implemented (FPI-002 Phases A–C; see 06-TICKET-FPI-002.md; FPI-003 health/alerts + configurable CORS below)
-**LAST UPDATED:** 2026-11-25
+**LAST UPDATED:** 2026-11-26
+**STATUS EVIDENCE:** 2026-11-26 — crop-view §1.9: `data_currency` is selection-scoped (`latest_arrival`/`stale`/`days_behind` judged on the state/district/radius in view, plus `commodity_latest_arrival` global max) and empty views carry a truthful `notice` (feed-gap date) instead of a bare "No reportable mandis" — Tomato/Karnataka regression pinned in `tests/test_crop_view.py::TestCropViewHappyPath::test_stale_scope_and_empty_notice` (16/16 OK).
 **STATUS EVIDENCE:** 2026-11-25 — `/admin/health` now returns `db.coverage` (days_behind, max_gap_days, duplicate_mandi_names) and `db.recent_alerts` (last 5 `job_alerts` rows) — `services/forecast/app/main.py` + `app/health.py`, covered by `tests/test_phase_b.py::TestDataHealth` (OK). CORS origins come from `CORS_ORIGINS` (comma-separated; default `localhost:3100`/`127.0.0.1:3100`) — `services/forecast/app/config.py`.
 **STATUS EVIDENCE:** 2026-11-21 — error shapes verified against the live API (`docker compose` stack on :8000): 422 returns `{"detail":[{...}]}` for days>30; unknown commodity returns 404 `{"detail":"NOT_FOUND: no mandi prices for commodity 'Nope'"}`. E2E: 16/16 checks pass in `services/dashboard/e2e-crop-view.mjs` (390px and 1280px). Admin token auth evidence (2026-11-20): 6/6 tests pass in `services/forecast/tests/test_admin_auth.py` (`unittest -v`, exit 0); all mutating `/admin/*` endpoints require `X-Admin-Token` matching `ADMIN_API_TOKEN`; missing/invalid → 401; unset token env → 503 (fail closed); `/admin/health` stays public.
 
@@ -128,12 +129,19 @@ Response 200: `{ "commodity", "as_of", "days_requested", "origin", "radius_km", 
   "arrival_date", "stale", "days_behind" }, "forecast": { "rows": [ { "date", "price",
   "ci_low", "ci_high" } ], "horizon_days", "confidence": { "label", "mape_pct", "basis" },
   "shown", "hidden_reason" }, "distance_km", "transport_cost", "net_price" } ],
-  "no_data", "gated", "data_currency": { "latest_arrival", "stale", "generated_at" } }.
+  "no_data", "gated", "data_currency": { "latest_arrival", "stale", "days_behind",
+  "commodity_latest_arrival", "generated_at" }, "notice"? }.
 `distance_km`/`transport_cost`/`net_price` present only in origin mode (ranked on net
 realisation; otherwise ranked on median modal price, max 25 entries). `confidence.label`
 comes only from real backtests (`horizon_selection`; bands high ≤5% / medium ≤8% / low ≤12%;
 no backtest or days > 14 → "not yet measured"; above the 12% gate → mandi moved to `gated`).
 Rates always carry `arrival_date` + `stale` — never shown as live (rule 2).
+`data_currency.latest_arrival`/`stale`/`days_behind` are judged on the **selection's own
+scope** (state/district or radius), not the commodity's freshest market anywhere;
+`commodity_latest_arrival` reports that global max for comparison. When `nearby` is empty
+the response carries `notice` — a plain-language reason naming the date the source feed
+last reported this commodity in scope (reporting gap) or that it never did — never a bare
+"No reportable mandis" (2026-11-26: Tomato/Karnataka case, feed gap since 2026-04-18).
 
 Errors: `VALIDATION_ERROR` 422 (missing commodity; lat without lon; days out of 1..30;
 radius >500; no origin and no state/district), `NOT_FOUND` 404 (unknown commodity).

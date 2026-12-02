@@ -1,0 +1,45 @@
+{
+	email {$ACME_EMAIL}
+}
+
+# Public dashboard (Next.js). Caddy terminates TLS; the dashboard talks to the
+# API over the compose network, so the API does not need a public port.
+{$FPI_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+	log {
+		output stdout
+		format console
+	}
+	reverse_proxy dashboard:3000
+}
+
+# Public API (read endpoints + /admin/health). Admin mutations stay behind the
+# token check in the app, and are additionally blocked from the public internet
+# here. Use an SSH tunnel for manual admin calls:
+#   ssh -L 8000:127.0.0.1:8000 ubuntu@<vm-ip>
+#   curl -H "X-Admin-Token: ..." http://127.0.0.1:8000/admin/forecast/run -X POST
+{$API_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+	log {
+		output stdout
+		format console
+	}
+	@adminMutations {
+		path /admin/*
+		not path /admin/health
+	}
+	respond @adminMutations "admin endpoints are not public; use an SSH tunnel" 403
+	reverse_proxy api:8000
+}

@@ -67,7 +67,10 @@ to `features.feature_metadata` on every build.
 - `features.feature_runs` — run log (params, rows_written).
 
 Supersedes the v1 layout of `008_feature_store.sql` (its derived dim/alias
-tables are dropped by 010; raw `mandi_prices` is never touched).
+tables were retired during the v2 migration. Since 2026-11-26, 010 creates
+tables `IF NOT EXISTS` and never drops them — the feature store is permanent
+across builds and restarts; an interrupted build resumes by upsert. Raw
+`mandi_prices` is never touched).
 
 ## Reproduce
 
@@ -98,8 +101,25 @@ neighbour pooling; region_cluster; version tagging.
 
 ## Open items
 
-- Full-store rebuild (all 362 commodities) must be re-run after the v2
-  re-point — hours-long; run `features.build` unscoped.
-- Arrivals and weather have no upstream source; columns dormant as flagged.
-- 1,384 mandis lack geometry → NULL neighbour/cluster features (Phase 2
-  geo backfill candidate).
+- Full-store rebuild (all 362 commodities) after the v2 re-point — job
+  `phase2-full-rebuild` started 2026-11-26 15:51 IST (2,535 chunks, 25,565
+  neighbour edges, 0 seed skips). Final row count, full-suite run, checksum
+  diff and leakage probe are recorded in PLAN.md §13 when it completes.
+
+## Known limitations (recorded 2026-11-26 — Phase 2 close-out)
+
+- **Arrivals are absent across the feed** — `arrival_quantity` IS NOT NULL
+  on 0 of 4,108,636 rows of `daily_mandi_price_aggregates` (probe
+  2026-11-26); every arrivals column is dormant with `arrivals_missing_*`
+  flags set. Arrivals must never be silently imputed: wiring a real source
+  or imputing is a spec change and needs explicit approval.
+- **1,384 mandis lack geometry** → NULL neighbour/cluster features
+  (coordinates are never guessed); Phase 2 geo-backfill candidate.
+- **Karnataka feed coverage stops 2026-04-17/18 for Ragi, Tomato and
+  Onion** — max aggregate dates: Tomato (KA) 2026-04-18, Onion (KA)
+  2026-04-18, Ragi (KA) 2026-04-17, while Beans (KA) and all four
+  commodities in other states flow to 2026-11-26 (probe 2026-11-26). This
+  corrects the earlier chat note: the cutoff is Karnataka-specific, also
+  hits Ragi, and Beans keeps flowing. Forecasts for the affected pairs must
+  carry the stale flag and are never shown as live (AGENTS.md §6 rule 2).
+- **Weather has no upstream source**; columns dormant as flagged.

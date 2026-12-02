@@ -7,8 +7,8 @@
 -- (commodity_master / commodity_alias / mandi_master). v2 keys every table
 -- to the Phase 1 masters and reads prices from
 -- public.daily_mandi_price_aggregates, so there is exactly one canonical
--- commodity/mandi system. The dropped tables are derived data only (built
--- from the raw feed and mandi_geo) — raw data in mandi_prices is untouched.
+-- commodity/mandi system. The v1 tables were derived data only (built from
+-- the raw feed and mandi_geo) — raw data in mandi_prices is untouched.
 --
 -- Modelling grain: commodity + state + district + mandi + price_date.
 -- Leakage contract: a feature row for price_date = T may read only source
@@ -18,19 +18,12 @@
 
 CREATE SCHEMA IF NOT EXISTS features;
 
--- v1 draft tables (superseded; all derived, rebuilt by the feature pipeline).
-DROP TABLE IF EXISTS features.price_features;
-DROP TABLE IF EXISTS features.crop_calendar;
-DROP TABLE IF EXISTS features.festival_calendar;
-DROP TABLE IF EXISTS features.mandi_neighbours;
-DROP TABLE IF EXISTS features.feature_metadata;
-DROP TABLE IF EXISTS features.feature_runs;
-DROP TABLE IF EXISTS features.commodity_alias;
-DROP TABLE IF EXISTS features.state_alias;
-DROP TABLE IF EXISTS features.dim_mandi;
-DROP TABLE IF EXISTS features.dim_district;
-DROP TABLE IF EXISTS features.dim_commodity;
-DROP TABLE IF EXISTS features.dim_state;
+-- Feature tables are PERMANENT: created once below (IF NOT EXISTS) and never
+-- dropped by the build. Every build upserts into the live store
+-- (ON CONFLICT DO UPDATE in features/build.py), so a rerun or an interrupted
+-- build resumes where it stopped instead of restarting from row 0, and the
+-- store persists on disk across restarts and rebuilds. Schema changes go
+-- through an explicit migration script, not a drop-and-recreate here.
 
 -- ------------------------------------------------------------------
 -- Calendars (published in advance — no leakage)

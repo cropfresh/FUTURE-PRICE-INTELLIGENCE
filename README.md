@@ -58,8 +58,11 @@ cd services/forecast
 ## Run the daily import (manual catch-up)
 
 ```bash
-bash scripts/daily_collect.sh
+bash services/forecast/scripts/run_daily.sh
 ```
+
+This runs the same job as the scheduler: backfill/ingest, forecast refresh,
+retention, and data-health checks.
 
 ## Rebuild the Phase 1 data foundation (masters, data quality, aggregates)
 
@@ -87,6 +90,7 @@ cd services/forecast
 .venv/bin/python scripts/backtest.py --top 500   # honest backtest + registry
 .venv/bin/python scripts/evaluate_live.py        # forecast-vs-actual monitoring
 .venv/bin/python scripts/data_quality.py         # data-quality checks + alerts
+.venv/bin/python -m features.build               # Phase 2 feature store build (features.price_features)
 ```
 
 ## Deploy
@@ -95,19 +99,27 @@ See `docs/forecast/deployment_runbook.md` (start, health, manual runs,
 restore, rollback). All compose services run `restart: unless-stopped` with
 health checks; the scheduler runs inside compose, not laptop cron.
 
+For a cloud VM (Nirvana Labs, single VM, HTTPS, PostgreSQL 18 restore,
+nightly backups, cost comparison), see
+`docs/forecast/cloud-deployment-nirvana.md`; the ready-to-use overlay,
+Caddyfile, env template and scripts live in `deploy/nirvana/`.
+
 ## Database schema
 
-- `market_intel.mandi_prices` — historical daily prices (main table)
-- `public.mandi_prices` — older 8.2M-row table, kept until decommissioned
+The live database uses the `public` schema; the retired `market_intel.*` layout
+is not used by the app.
+
+- `public.mandi_prices` — reported mandi prices (live table)
+- `public.daily_mandi_price_aggregates`, `public.*_master` — Phase 1 aggregates and masters
 - `public.price_forecasts` — served forecasts with `evaluation_status`
   (VALIDATED / NOT_RECOMMENDED / UNTESTED), `model_version`,
   `data_cutoff_date`, `aggregation_method`
 - `public.validated_price_forecasts` — view: gate-passing rows only
 - `public.model_selection` — per-pair validation/holdout/naive MAPE
 - `public.model_registry` — model versions, periods, statuses
-- `market_intel.forecast_actuals` — live forecast-vs-actual evaluations
-- `market_intel.pipeline_alerts`, `public.job_alerts` — operational alerts
-- `public.daily_import_log` — ingestion run history
+- `public.forecast_actuals`, `public.job_alerts` — live monitoring and operational alerts
+- `features.price_features` — Phase 2 feature store
+- `backtests.*` — Phase 3 baseline runs, predictions, and metrics
 
 Full column detail: `db/init/*.sql`; forecast docs: `docs/forecast/`.
 
@@ -127,7 +139,12 @@ bash services/forecast/scripts/backup.sh    # verified gzip dump + retention
 DATABASE_URL=... bash services/forecast/scripts/restore.sh backups/fpi-db-<stamp>.sql.gz
 ```
 
-Keeps 7 daily, 4 weekly, 3 monthly; every dump is integrity- and size-checked.
+Keeps 7 daily, 4 weekly, 3 monthly only when the cloud wrapper
+(`deploy/nirvana/prune-backups.sh`) runs after it; the base `backup.sh` verifies
+every dump but only deletes dumps older than 3 months. Every dump is integrity-
+and size-checked. `restore.sh` resets only the `public` schema, so a multi-schema
+dump (`features`, `backtests`) needs the clean whole-database restore in
+`docs/forecast/cloud-deployment-nirvana.md` §7.3, not `restore.sh`.
 
 ## Known limitations
 

@@ -4,8 +4,9 @@
 **Module:** Market Intelligence
 **Version:** 1.0
 **Date:** 2026-11-19
-**STATUS:** APPROVED - implemented (FPI-002 Phases A–B; FPI-003 held-out gate columns + `job_alerts`, see 07-TICKET-FPI-003.md)
-**LAST UPDATED:** 2026-11-25
+**STATUS:** APPROVED - implemented (FPI-002 Phases A–B; FPI-003 held-out gate columns + `job_alerts`, see 07-TICKET-FPI-003.md; Phase 2 `features` schema, see 1.11)
+**LAST UPDATED:** 2026-11-26
+**STATUS EVIDENCE:** 2026-11-26 — `db/init/008_feature_store.sql` applied to the live dev DB (twice, idempotent); `features.price_features` is a Timescale hypertable; `tests/test_features.py` 20/20 OK incl. the leakage perturbation test; full suite 86 tests OK.
 **STATUS EVIDENCE:** 2026-11-25 — `db/init/003_recommendation_quality.sql` defines `model_selection.holdout_mape` / `naive_mape`; `db/init/004_gate_holdout.sql` (idempotent ALTER) and `005_job_alerts.sql` applied to a clean Postgres 18 and verified by the FPI-003 tests (`tests/test_phase_b.py::TestDataHealth` etc.).
 
 ---
@@ -189,7 +190,25 @@ Daily snapshot of the ranked best-price recommendation, scored next day for hit-
 
 Unique on `(commodity, as_of, mandi)`; indexed on `(commodity, as_of)`.
 
+### 1.11 `features` schema (Phase 2 feature store)
+
+Leakage-safe modelling features, built by `services/forecast/features/` (DDL `db/init/008_feature_store.sql`). Contract: a feature row for `price_date = T` reads only source rows with `arrival_date <= T - 1` (`AS_OF_LAG = 1` in `features/spec.py`); trailing windows only; rows generated only on observed price dates.
+
+| Table | Grain | Notes |
+|---|---|---|
+| `features.dim_commodity` / `dim_state` / `dim_district` / `dim_mandi` | one row per concept | seeded from `mandi_geo` UNION the price feed; lat/lon only from `mandi_geo` (NULL when never geocoded) |
+| `features.commodity_alias` / `state_alias` | raw feed string → id | every raw string must be covered or the build fails loudly |
+| `features.crop_calendar` | commodity × state (NULL = national) | month arrays; published in advance |
+| `features.festival_calendar` | date × festival × scope | national + state-specific, 2020–2027 |
+| `features.mandi_neighbours` | mandi × neighbour | k=5 nearest within 150 km, geometry-derived |
+| `features.price_features` | commodity+state+district+mandi+`price_date` (hypertable) | 84 feature columns: price history (lags, trailing rolls, obs counts), state-pooled rolls, seasonality (calendar, Fourier, crop flags, festivals), dormant arrivals/weather, neighbour pools, market structure |
+| `features.feature_metadata` | one row per feature | written from `features/spec.py`; null policy + latest allowed input |
+| `features.feature_runs` | one row per build | params, rows written, duplicates skipped |
+
+Duplicates (same commodity+mandi+date) are resolved at read time — latest `ingested_at`, then max `modal_price` — and counted in `features.feature_runs.duplicates_skipped`; the base table is never modified.
+
 ## 2. Redis keys
+
 
 | Key | TTL | Content |
 |---|---|---|

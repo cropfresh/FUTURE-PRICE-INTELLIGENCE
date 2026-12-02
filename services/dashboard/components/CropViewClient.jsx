@@ -179,11 +179,22 @@ export default function CropViewClient({ commodities }) {
       {data && (
         <>
           <p className="subtitle">
-            Rates as reported on <strong>{formatDate(data.as_of)}</strong> — never live values.
+            Rates as reported on{" "}
+            <strong>{formatDate(data.data_currency?.latest_arrival || data.as_of)}</strong>{" "}
+            for this selection — never live values.
+            {data.data_currency?.commodity_latest_arrival &&
+             data.data_currency.commodity_latest_arrival !== data.data_currency.latest_arrival && (
+              <> Freshest {data.commodity} market elsewhere:{" "}
+                {formatDate(data.data_currency.commodity_latest_arrival)}.</>
+            )}
             {data.origin && <> Net price = mandi price minus ₹1/km transport estimate.</>}
           </p>
           {data.data_currency?.stale && (
-            <p className="error">Data for this commodity is older than 7 days — treat as reference only.</p>
+            <p className="error">
+              {data.data_currency.latest_arrival
+                ? `This selection's freshest ${data.commodity} arrival is ${formatDate(data.data_currency.latest_arrival)} (${data.data_currency.days_behind} days old) — treat as reference only.`
+                : `No ${data.commodity} arrivals found for this selection — treat the market as unreported, not empty.`}
+            </p>
           )}
           {data.gated.length > 0 && (
             <p className="empty">
@@ -195,7 +206,9 @@ export default function CropViewClient({ commodities }) {
           <div className="card">
             <h2>{originMode ? "Nearby mandis — ranked by net price" : `Mandis in ${cascade.state}`}</h2>
             {data.nearby.length === 0 ? (
-              <p className="empty">No reportable mandis for this selection.</p>
+              <p className="empty">
+                {data.notice || "No reportable mandis for this selection."}
+              </p>
             ) : (
               <table>
                 <thead>

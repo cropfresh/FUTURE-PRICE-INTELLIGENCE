@@ -1,0 +1,110 @@
+# CropFresh FPI — Nirvana Labs single-VM production overlay.
+#
+# Usage (from the repo root, after building the images sequentially):
+#   docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml up -d
+#
+# What this overlay changes:
+#   * pins the database to PostgreSQL 18 + TimescaleDB 2.32.1 (the live DB is
+#     PG 18; the base compose file's pg16 image cannot restore a PG 18 dump)
+#   * removes every published host port except Caddy 80/443 plus the
+#     localhost-only API (127.0.0.1:8000, for the admin SSH tunnel) and DB
+#     (127.0.0.1:5433, for psql/backups) ports
+#   * adds Caddy for automatic HTTPS in front of the dashboard and API
+#   * caps Docker log growth and gives PostgreSQL a larger shared-memory area
+#
+# Requires Docker Compose >= 2.24 for the !reset / !override tags (v5.x is
+# current in 2026). Keep this file in sync with docker-compose.yml when
+# services change.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "3"
+
+services:
+  db:
+    # The dump is taken from the live PostgreSQL 18 cluster (pg_dump 18).
+    # Restoring it into pg16 is not supported; this image must match.
+    image: timescale/timescaledb:2.32.1-pg18
+    shm_size: 1gb
+    command:
+      - postgres
+      - -c
+      - shared_buffers=1536MB
+      - -c
+      - effective_cache_size=4GB
+      - -c
+      - work_mem=32MB
+      - -c
+      - maintenance_work_mem=512MB
+      - -c
+      - max_connections=60
+    environment:
+      TZ: Asia/Kolkata
+    logging: *default-logging
+
+  redis:
+    ports: !reset []
+    logging: *default-logging
+
+  minio:
+    ports: !reset []
+    logging: *default-logging
+
+  api:
+    # Keep the API off the public interface but reachable through an SSH
+    # tunnel for token-protected admin calls (see the deployment guide §12).
+    ports: !override
+      - "127.0.0.1:8000:8000"
+    environment:
+      TZ: Asia/Kolkata
+    logging: *default-logging
+
+  scheduler:
+    environment:
+      TZ: Asia/Kolkata
+      # /srv/logs exists in the image and is owned by the non-root fpi user;
+      # /app/logs does not, so a volume mounted there would be root-owned.
+      # Both scheduler.py and run_daily.sh write under this directory.
+      FPI_LOG_DIR: /srv/logs
+    volumes: !override
+      - scheduler-logs:/srv/logs
+    healthcheck:
+      test: ["CMD-SHELL", "test $$(stat -c %Y /srv/logs/scheduler_heartbeat 2>/dev/null || echo 0) -gt $$(( $$(date +%s) - 93600 ))"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+    logging: *default-logging
+
+  dashboard:
+    ports: !reset []
+    environment:
+      NEXT_TELEMETRY_DISABLED: "1"
+      TZ: Asia/Kolkata
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+      - dashboard
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      FPI_DOMAIN: ${FPI_DOMAIN}
+      API_DOMAIN: ${API_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+      TZ: Asia/Kolkata
+    volumes:
+      - ./deploy/nirvana/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging: *default-logging
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}

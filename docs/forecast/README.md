@@ -10,6 +10,7 @@ an accuracy claim lives here.
 | [backtest_methodology.md](backtest_methodology.md) | Series definition, walk-forward CV, train/validation/test split, gate logic |
 | [live_monitoring.md](live_monitoring.md) | Daily forecast-vs-actual evaluation, live vs backtest MAPE, dashboards |
 | [deployment_runbook.md](deployment_runbook.md) | Starting the stack, health, manual runs, restore, rollback |
+| [cloud-deployment-nirvana.md](cloud-deployment-nirvana.md) | Single-VM Nirvana Labs deploy: provisioning, hardening, PG18 restore, TLS, backups, monitoring, cost comparison |
 | [data_quality_runbook.md](data_quality_runbook.md) | Gap detection, quality checks, alerts, the 2026 source gap |
 | [model_registry.md](model_registry.md) | Registered models, versions, statuses, how a model is promoted |
 | [known_limitations.md](known_limitations.md) | What this system cannot do (read before trusting a number) |
