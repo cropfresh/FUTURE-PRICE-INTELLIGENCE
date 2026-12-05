@@ -1149,6 +1149,8 @@ curl -X POST -H "X-Admin-Token: $ADMIN_API_TOKEN" \
 - [ ] `docker compose ps`: db/api/scheduler healthy, dashboard/caddy running.
 - [ ] `/admin/health`: `status: ok`, `db.ok: true`, row count and latest date
       match the source dump.
+- [ ] `009`/`010`/`011` applied and `phase1_build.py --all` completed; masters
+      and daily aggregates are non-zero.
 - [ ] Dashboard `/`, `/forecast`, `/crop-view` load on a phone-sized viewport.
 - [ ] API `/api/v1/commodities`, `/prices/current`, `/forecasts`, `/crop-view`
       return honest data (dates present, no invented prices).
@@ -1212,9 +1214,24 @@ pg_restore --no-owner --no-privileges --exit-on-error --dbname="$DATABASE_URL" "
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "SELECT timescaledb_post_restore();"
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "ANALYZE;"
 
+# The 2026-12-05 dump is public-only: apply 009/010/011 and rebuild Phase 1.
+for f in 009_phase1_data_foundation.sql \
+         010_phase2_feature_pipeline.sql \
+         011_phase3_baselines.sql; do
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "db/init/$f"
+done
+docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+  run --rm --no-deps api python scripts/phase1_build.py --all
+
 docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml up -d
 docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml ps
 curl -fsS "https://${API_DOMAIN}/admin/health" | jq '{status, db_ok: .db.ok}'
+
+# First daily run (fresh arrivals/forecasts) + optional NCDEX futures.
+docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+  exec scheduler bash scripts/run_daily.sh
+curl -fsS -X POST "https://${API_DOMAIN}/admin/ingest/ncdex?days=1" \
+  -H "X-Admin-Token: ${ADMIN_API_TOKEN}" | jq .
 ```
 
 ## Appendix B — what each new file is
