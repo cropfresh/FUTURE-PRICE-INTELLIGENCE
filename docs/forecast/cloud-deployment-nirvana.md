@@ -2,7 +2,7 @@
 
 **STATUS:** PROPOSED
 **LAST UPDATED:** 2026-12-05
-**STATUS EVIDENCE:** Docs-only runbook, not yet executed on Nirvana. 2026-12-05: the deployment source is now a tested tag — commit `9cae152`, CI run `47482073365` green (forecast 160 tests, dashboard build, Hadolint), tag `v2026.12.05`; §3.1 and Appendix A use it. Validated on 2026-11-30 with Docker Compose v5.8.1 (`docker compose ... config -q` → OK; only Caddy 80/443, API `127.0.0.1:8000`, and DB `127.0.0.1:5433` published, scheduler `FPI_LOG_DIR=/srv/logs`), Caddy v2.11.9 (`caddy validate` → Valid configuration), and `bash -n` on all four scripts. `prune-backups.sh` was tested on 53 synthetic dumps across 2026-08→11 → kept 10 (7 newest + weekly/monthly representatives), removed 43; an empty directory is a no-op. A local PG18.7 `pg_dump -Fc -Z gzip:6` → `pg_restore` round-trip was run on a scratch cluster (2 rows restored). 2026-12-05: a fresh 8,630,604-row dump was created (`fpi-live-20261205.dump`, 921 MB, SHA-256 `38e1ea10…`) and restored on PG18.7 in 5m55s with matching counts; the dump is **public-only** (no Phase 1 masters, no `features`/`backtests`, no TimescaleDB extension), so §7.4 was added and verified on the restored copy: `009`/`010`/`011` apply cleanly and `phase1_build.py --all` built 8,238,442 daily aggregates. The `timescale/timescaledb:2.32.1-pg18` tag was confirmed on Docker Hub; the live server is PostgreSQL 18.7 and the host's default `pg_dump` is 19.0, so the guide explicitly uses `/usr/lib/postgresql/18/bin/pg_dump` and matching restore clients. Nirvana pricing/instance/region/firewall facts and the VPC/firewall/VM API request shapes were checked at `nirvanalabs.io/pricing` and `docs.nirvanalabs.io` on 2026-11-30 / 2026-12-02. No VM was provisioned and no command was run against a Nirvana account.
+**STATUS EVIDENCE:** Docs-only runbook, not yet executed on Nirvana. 2026-12-05: the deployment source is now a tested tag — `v2026.12.05`, with CI runs `47482073365` and `47485129939` green (forecast 160 tests, dashboard build, Hadolint); §3.1 and Appendix A use it. Validated on 2026-11-30 with Docker Compose v5.8.1 (`docker compose ... config -q` → OK; only Caddy 80/443, API `127.0.0.1:8000`, and DB `127.0.0.1:5433` published, scheduler `FPI_LOG_DIR=/srv/logs`), Caddy v2.11.9 (`caddy validate` → Valid configuration), and `bash -n` on all four scripts. `prune-backups.sh` was tested on 53 synthetic dumps across 2026-08→11 → kept 10 (7 newest + weekly/monthly representatives), removed 43; an empty directory is a no-op. A local PG18.7 `pg_dump -Fc -Z gzip:6` → `pg_restore` round-trip was run on a scratch cluster (2 rows restored). 2026-12-05: a fresh 8,630,604-row dump was created (`fpi-live-20261205.dump`, 921 MB, SHA-256 `38e1ea10…`) and restored on PG18.7 in 5m55s with matching counts; the dump is **public-only** (no Phase 1 masters, no `features`/`backtests`, no TimescaleDB extension), so §7.4 was added and verified on the restored copy: `009`/`010`/`011` apply cleanly and `phase1_build.py --all` built 8,238,442 daily aggregates. The `timescale/timescaledb:2.32.1-pg18` tag was confirmed on Docker Hub; the live server is PostgreSQL 18.7 and the host's default `pg_dump` is 19.0, so the guide explicitly uses `/usr/lib/postgresql/18/bin/pg_dump` and matching restore clients. Nirvana pricing/instance/region/firewall facts and the VPC/firewall/VM API request shapes were checked at `nirvanalabs.io/pricing` and `docs.nirvanalabs.io` on 2026-11-30 / 2026-12-02. No VM was provisioned and no command was run against a Nirvana account.
 
 This is the end-to-end guide for putting CropFresh FPI on one Nirvana Labs VM:
 provision, harden, restore the real database, start the six-service base stack
@@ -165,10 +165,9 @@ this repo are provider-agnostic; only the VM provisioning and DNS change.
 
 ### 3.1 Commit and push the exact code you will deploy
 
-The tree is committed and CI is green as of 2026-12-05 (commit `9cae152`,
-run `47482073365`; the tag below points at the docs commit that carries this
-update). A cloud server must still deploy a tested tag, never a dirty tree. On
-the development machine:
+The tree is committed and CI is green as of 2026-12-05 (runs `47482073365`
+and `47485129939`; the deployment tag is `v2026.12.05`). A cloud server must
+still deploy a tested tag, never a dirty tree. On the development machine:
 
 ```bash
 cd "/home/shrikantha/Projects/Ai Model"
