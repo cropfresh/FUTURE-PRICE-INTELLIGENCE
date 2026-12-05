@@ -12,8 +12,11 @@ FROM python:3.12-slim
 LABEL org.opencontainers.image.title="cropfresh-fpi-api" \
       org.opencontainers.image.description="Future Price Intelligence API (FPI-003)"
 
-# Non-root: the API and the daily job never need privileges.
-RUN groupadd -r fpi && useradd -r -g fpi fpi
+# Non-root: the API and the daily job never need privileges. Numeric ids keep
+# the user resolvable even when the image's /etc/passwd is not mounted.
+RUN groupadd --gid 10001 fpi \
+    && useradd --uid 10001 --gid fpi --no-create-home \
+               --shell /usr/sbin/nologin fpi
 
 WORKDIR /srv
 COPY --from=builder /install /usr/local
@@ -22,8 +25,8 @@ COPY app/ ./app/
 # so the API container could not ingest or refresh forecasts).
 COPY scripts/ ./scripts/
 
-RUN mkdir -p logs backups && chown -R fpi:fpi /srv
-USER fpi
+RUN mkdir -p logs backups && chown -R 10001:10001 /srv
+USER 10001:10001
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=5 \

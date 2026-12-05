@@ -29,7 +29,7 @@ DATABASE_URL = os.environ.get(
 COMMODITY = "ZZTestCrop"
 STATE = "ZZTestState"
 M1, M2, M3 = "ZZTestM1", "ZZTestM2", "ZZTestM3"
-D1, D2 = "ZZDistrict1", "ZZDistrict2"
+D1, D2 = "ZZFeatureDistrict1", "ZZFeatureDistrict2"
 SOURCE = "phase2-test-only"
 
 
@@ -114,7 +114,7 @@ class FeatureStoreTest(unittest.TestCase):
                      "OR neighbour_id IN (SELECT mandi_id FROM public.mandi_master "
                                           "WHERE mandi_name LIKE 'ZZTest%')")
         c.execute("DELETE FROM public.mandi_master WHERE mandi_name LIKE 'ZZTest%'")
-        c.execute("DELETE FROM public.district_master WHERE district_name LIKE 'ZZDistrict%'")
+        c.execute("DELETE FROM public.district_master WHERE district_name LIKE 'ZZFeatureDistrict%'")
         c.execute("DELETE FROM public.state_master WHERE state_norm LIKE 'zzteststate%'")
         # cascades to public.commodity_alias + commodity_mandi_data_quality
         c.execute("DELETE FROM public.commodity_master WHERE commodity_norm LIKE 'zztestcrop%'")

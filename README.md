@@ -55,6 +55,19 @@ cd services/forecast
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
+The integration tests expect a populated database (Phase 1 masters, aggregates,
+`model_selection` and stored forecasts). CI starts from an empty Postgres and
+seeds a deterministic fixture before running the suite:
+
+```bash
+cd services/forecast
+DATABASE_URL=postgres://... python scripts/ci_seed.py
+```
+
+`ci_seed.py` is for throwaway/CI databases only: it refuses to run when
+`mandi_prices` already has rows unless `--force` is passed, and it only removes
+rows it created itself (`source = 'ci-seed-only'`).
+
 ## Run the daily import (manual catch-up)
 
 ```bash

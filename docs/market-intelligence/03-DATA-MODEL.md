@@ -5,7 +5,8 @@
 **Version:** 1.0
 **Date:** 2026-11-19
 **STATUS:** APPROVED - implemented (FPI-002 Phases A–B; FPI-003 held-out gate columns + `job_alerts`, see 07-TICKET-FPI-003.md; Phase 2 `features` schema, see 1.11)
-**LAST UPDATED:** 2026-11-26
+**LAST UPDATED:** 2026-12-05
+**STATUS EVIDENCE:** 2026-12-05 — fresh-install migration fixed: `db/init/010_phase2_feature_pipeline.sql` now drops the v1 `features.dim_*` layout (created earlier in the same run by `008_feature_store.sql`) before creating v2, so `features.mandi_neighbours` references `public.mandi_master` (verified on a scratch PostgreSQL 18.7 cluster: all `db/init/*.sql` applied cleanly, `\d features.mandi_neighbours` shows `mandi_neighbours_mandi_id_fkey → mandi_master`; full suite `Ran 160 tests — OK`).
 **STATUS EVIDENCE:** 2026-11-26 — `db/init/008_feature_store.sql` applied to the live dev DB (twice, idempotent); `features.price_features` is a Timescale hypertable; `tests/test_features.py` 20/20 OK incl. the leakage perturbation test; full suite 86 tests OK.
 **STATUS EVIDENCE:** 2026-11-25 — `db/init/003_recommendation_quality.sql` defines `model_selection.holdout_mape` / `naive_mape`; `db/init/004_gate_holdout.sql` (idempotent ALTER) and `005_job_alerts.sql` applied to a clean Postgres 18 and verified by the FPI-003 tests (`tests/test_phase_b.py::TestDataHealth` etc.).
 
@@ -192,7 +193,7 @@ Unique on `(commodity, as_of, mandi)`; indexed on `(commodity, as_of)`.
 
 ### 1.11 `features` schema (Phase 2 feature store)
 
-Leakage-safe modelling features, built by `services/forecast/features/` (DDL `db/init/008_feature_store.sql`). Contract: a feature row for `price_date = T` reads only source rows with `arrival_date <= T - 1` (`AS_OF_LAG = 1` in `features/spec.py`); trailing windows only; rows generated only on observed price dates.
+Leakage-safe modelling features, built by `services/forecast/features/` (v2 DDL `db/init/010_phase2_feature_pipeline.sql`; the v1 tables from `db/init/008_feature_store.sql` are superseded and dropped by 010's guarded migration on databases that still have them). Contract: a feature row for `price_date = T` reads only source rows with `arrival_date <= T - 1` (`AS_OF_LAG = 1` in `features/spec.py`); trailing windows only; rows generated only on observed price dates.
 
 | Table | Grain | Notes |
 |---|---|---|

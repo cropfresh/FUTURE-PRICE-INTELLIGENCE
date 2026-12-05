@@ -18,6 +18,38 @@
 
 CREATE SCHEMA IF NOT EXISTS features;
 
+-- ------------------------------------------------------------------
+-- v1 (008) -> v2 migration. On a fresh database 008 runs first and creates
+-- the old features.dim_* layout; the IF NOT EXISTS creates below would then
+-- silently keep those v1 tables (including FKs to features.dim_mandi) and the
+-- v2 build would insert public.mandi_master ids into a dim_mandi FK. Drop the
+-- v1 tables only when the v1 marker (features.dim_mandi) exists; a v2
+-- database never has it, so this is a no-op on an already-migrated DB.
+-- The v1 tables held derived data only; raw mandi_prices is untouched.
+-- ------------------------------------------------------------------
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'features' AND table_name = 'dim_mandi'
+    ) THEN
+        DROP TABLE IF EXISTS
+            features.mandi_neighbours,
+            features.price_features,
+            features.crop_calendar,
+            features.festival_calendar,
+            features.feature_metadata,
+            features.feature_runs,
+            features.commodity_alias,
+            features.state_alias,
+            features.dim_mandi,
+            features.dim_district,
+            features.dim_state,
+            features.dim_commodity
+        CASCADE;
+    END IF;
+END $$;
+
 -- Feature tables are PERMANENT: created once below (IF NOT EXISTS) and never
 -- dropped by the build. Every build upserts into the live store
 -- (ON CONFLICT DO UPDATE in features/build.py), so a rerun or an interrupted
