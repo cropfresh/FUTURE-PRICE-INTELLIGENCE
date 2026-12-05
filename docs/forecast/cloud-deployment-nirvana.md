@@ -2,7 +2,7 @@
 
 **STATUS:** PROPOSED
 **LAST UPDATED:** 2026-12-05
-**STATUS EVIDENCE:** Docs-only runbook, not yet executed on Nirvana. 2026-12-05: the deployment source is now a tested tag — commit `9cae152`, CI run `47482073365` green (forecast 160 tests, dashboard build, Hadolint), tag `v2026.12.05`; §3.1 and Appendix A use it. Validated on 2026-11-30 with Docker Compose v5.8.1 (`docker compose ... config -q` → OK; only Caddy 80/443, API `127.0.0.1:8000`, and DB `127.0.0.1:5433` published, scheduler `FPI_LOG_DIR=/srv/logs`), Caddy v2.11.9 (`caddy validate` → Valid configuration), and `bash -n` on all four scripts. `prune-backups.sh` was tested on 53 synthetic dumps across 2026-08→11 → kept 10 (7 newest + weekly/monthly representatives), removed 43; an empty directory is a no-op. A local PG18.7 `pg_dump -Fc -Z gzip:6` → `pg_restore` round-trip was run on a scratch cluster (2 rows restored). The `timescale/timescaledb:2.32.1-pg18` tag was confirmed on Docker Hub; the live server is PostgreSQL 18.7 and the host's default `pg_dump` is 19.0, so the guide explicitly uses `/usr/lib/postgresql/18/bin/pg_dump` and matching restore clients. Nirvana pricing/instance/region/firewall facts and the VPC/firewall/VM API request shapes were checked at `nirvanalabs.io/pricing` and `docs.nirvanalabs.io` on 2026-11-30 / 2026-12-02. No VM was provisioned and no command was run against a Nirvana account.
+**STATUS EVIDENCE:** Docs-only runbook, not yet executed on Nirvana. 2026-12-05: the deployment source is now a tested tag — commit `9cae152`, CI run `47482073365` green (forecast 160 tests, dashboard build, Hadolint), tag `v2026.12.05`; §3.1 and Appendix A use it. Validated on 2026-11-30 with Docker Compose v5.8.1 (`docker compose ... config -q` → OK; only Caddy 80/443, API `127.0.0.1:8000`, and DB `127.0.0.1:5433` published, scheduler `FPI_LOG_DIR=/srv/logs`), Caddy v2.11.9 (`caddy validate` → Valid configuration), and `bash -n` on all four scripts. `prune-backups.sh` was tested on 53 synthetic dumps across 2026-08→11 → kept 10 (7 newest + weekly/monthly representatives), removed 43; an empty directory is a no-op. A local PG18.7 `pg_dump -Fc -Z gzip:6` → `pg_restore` round-trip was run on a scratch cluster (2 rows restored). 2026-12-05: a fresh 8,630,604-row dump was created (`fpi-live-20261205.dump`, 921 MB, SHA-256 `38e1ea10…`) and restored on PG18.7 in 5m55s with matching counts; the dump is **public-only** (no Phase 1 masters, no `features`/`backtests`, no TimescaleDB extension), so §7.4 was added and verified on the restored copy: `009`/`010`/`011` apply cleanly and `phase1_build.py --all` built 8,238,442 daily aggregates. The `timescale/timescaledb:2.32.1-pg18` tag was confirmed on Docker Hub; the live server is PostgreSQL 18.7 and the host's default `pg_dump` is 19.0, so the guide explicitly uses `/usr/lib/postgresql/18/bin/pg_dump` and matching restore clients. Nirvana pricing/instance/region/firewall facts and the VPC/firewall/VM API request shapes were checked at `nirvanalabs.io/pricing` and `docs.nirvanalabs.io` on 2026-11-30 / 2026-12-02. No VM was provisioned and no command was run against a Nirvana account.
 
 This is the end-to-end guide for putting CropFresh FPI on one Nirvana Labs VM:
 provision, harden, restore the real database, start the six-service base stack
@@ -268,6 +268,13 @@ custom-format archives from a newer `pg_dump` can be rejected by an older
 
 Record the row count and latest date; you will compare them on the VM.
 
+The dump taken for this deployment on 2026-12-05 is
+`backups/fpi-live-20261205.dump`: **8,630,604** rows, latest arrival
+**2026-11-25**, 921 MB, SHA-256
+`38e1ea10dffbe35ec6e9917006a470728fbc9cd161b5dc52467f799cf23c7651`. It is a
+**public-only** dump: the Phase 1/2/3 schemas are applied after the restore in
+§7.4, not carried in this file.
+
 > **Do not restore `backups/market_intel_20261125_*.dump`.** It is from the
 > retired `market_intel.*` schema layout, predates the 2026-11-26 public-schema
 > alignment and the Phase 1/2/3 tables, and does not represent the live DB. It
@@ -280,10 +287,10 @@ Record the row count and latest date; you will compare them on the VM.
 
 ### 3.5 Confirm the database versions match
 
-The live server is PostgreSQL 18.7. The base compose file and CI currently use
-`timescale/timescaledb:latest-pg16`. **A PG18 dump cannot be restored into a
-PG16 server** — and the dump/restore clients should stay on the same major
-version for custom archives. The cloud overlay pins:
+The live server is PostgreSQL 18.7. The base compose file still uses
+`timescale/timescaledb:latest-pg16`; CI pins `2.32.1-pg16`. **A PG18 dump cannot
+be restored into a PG16 server** — and the dump/restore clients should stay on
+the same major version for custom archives. The cloud overlay pins:
 
 ```
 timescale/timescaledb:2.32.1-pg18
@@ -720,15 +727,51 @@ Notes:
 - `--exit-on-error` is intentional: a partial restore is worse than a failed
   one. If it fails, recreate the empty database and retry after fixing the
   cause.
-- A 4–5M-row database typically restores in 10–30 minutes on 2 vCPU. Do not
-  interrupt it.
-- The dump includes `public`, `features`, `backtests`, and any other schemas
-  present in the live DB. Do not run `db/init/*.sql` afterward unless you know a
-  specific migration is missing; the init scripts only run automatically on an
-  empty volume, and 008 is superseded by 010. For a later release with a new
-  `db/init/NNN` file, apply only that file.
+- An 8–9M-row database typically restores in 20–60 minutes on 2 vCPU (the
+  2026-12-05 dump took ~6 minutes on a local NVMe). Do not interrupt it.
+- **The 2026-12-05 dump is public-only.** It carries `mandi_prices`,
+  `mandi_geo`, `model_selection`, `price_forecasts` and the other app tables,
+  but **not** the Phase 1 masters (`state_master`, `district_master`,
+  `commodity_master`, `mandi_master`, `daily_mandi_price_aggregates`), the
+  `features`/`backtests` schemas, or the TimescaleDB extension (the source is
+  plain PostgreSQL 18). §7.4 applies the idempotent 009/010/011 migrations and
+  rebuilds Phase 1 before the app is served. Do not apply 008; 010 supersedes
+  it. For a later release with a new `db/init/NNN` file, apply only that file.
 
-### 7.4 Verify the restore
+### 7.4 Apply missing schemas and rebuild Phase 1
+
+The 2026-12-05 dump is public-only (see §7.3), so apply the idempotent
+Phase 1/2/3 migrations and rebuild the masters and daily aggregates before
+serving traffic. Run the build inside the API image, which has the Python
+dependencies:
+
+```bash
+cd /opt/cropfresh
+for f in 009_phase1_data_foundation.sql \
+         010_phase2_feature_pipeline.sql \
+         011_phase3_baselines.sql; do
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "db/init/$f"
+done
+
+docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+  run --rm --no-deps api python scripts/phase1_build.py --all
+```
+
+The build reads ~8.6M raw rows and writes ~8.2M daily aggregates; on 2 vCPU it
+takes roughly 10–30 minutes. It is idempotent, so a retry is safe. Expected
+output ends with:
+
+```
+masters: built state/district/commodity/mandi masters
+dq: rebuilt commodity_mandi_data_quality
+aggregates: 8238442 daily rows in daily_mandi_price_aggregates
+```
+
+The exact aggregate count depends on the dump. Do not skip this step: the crop
+view, the market endpoints and the feature build all read
+`public.*_master` / `public.daily_mandi_price_aggregates`.
+
+### 7.5 Verify the restore
 
 ```bash
 psql "$DATABASE_URL" -P pager=off -c \
@@ -744,11 +787,17 @@ psql "$DATABASE_URL" -P pager=off -c \
   "SELECT table_schema, table_name FROM information_schema.tables
    WHERE table_schema IN ('public','features','backtests')
    ORDER BY 1,2 LIMIT 40;"
+
+psql "$DATABASE_URL" -P pager=off -c \
+  "SELECT (SELECT count(*) FROM state_master) AS states,
+          (SELECT count(*) FROM mandi_master) AS mandis,
+          (SELECT count(*) FROM daily_mandi_price_aggregates) AS aggregates;"
 ```
 
 Compare `mandi_prices` rows and `max(arrival_date)` with the values recorded on
 the laptop in §3.4. They must match. If they do not, stop and re-check whether
-you dumped the live DB or a stale copy.
+you dumped the live DB or a stale copy. `states`, `mandis` and `aggregates` must
+be non-zero; `features` and `backtests` must contain tables after §7.4.
 
 ---
 
@@ -806,6 +855,23 @@ docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml 
 ```
 
 The log must end with `=== ... done ===` and no `run_daily.sh failed` line.
+
+### 8.2 Populate futures (optional, one-off)
+
+The dashboard futures strip reads `futures_prices`. The daily job does not
+ingest NCDEX, so the table stays empty until you call the admin endpoint:
+
+```bash
+set -a; . ./.env; set +a
+curl -fsS -X POST "https://${API_DOMAIN}/admin/ingest/ncdex?days=1" \
+  -H "X-Admin-Token: ${ADMIN_API_TOKEN}" | jq .
+```
+
+Futures are exchange-traded contract prices, never mandi/farmer prices or
+forecasts. The real-data test
+`tests/test_dashboard_contract.py::FuturesContract` needs at least one row; the
+crop-view happy-path tests need fresh arrivals from §8.1. Both are expected to
+fail on a just-restored database until those two steps run.
 
 ---
 

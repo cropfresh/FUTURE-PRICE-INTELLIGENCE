@@ -131,8 +131,10 @@ class Phase1AggregateTests(unittest.TestCase):
             self.assertEqual(row[1], COMMODITY)  # majority spelling wins
             cur.execute("SELECT raw_name FROM commodity_alias WHERE commodity_id = %s "
                         "ORDER BY 1", (self.cid,))
-            self.assertEqual([r[0] for r in cur.fetchall()],
-                             sorted([COMMODITY, COMMODITY_ALT]))
+            # Alias order is database-collation dependent (the two spellings
+            # differ only by case); the contract is coverage, not ordering.
+            self.assertCountEqual([r[0] for r in cur.fetchall()],
+                                  [COMMODITY, COMMODITY_ALT])
 
     def test_one_row_per_pair_day(self):
         rows = self._rows("mandi_id, price_date")
