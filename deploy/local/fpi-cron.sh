@@ -86,7 +86,10 @@ run_healthcheck() {
 daily_done_today() {
     local log="$APP_DIR/logs/fpi_daily.log"
     [ -f "$log" ] || return 1
-    grep -q "^=== $(date +%F)T.* done ===$" "$log"
+    # Only an evening run (20:00+) counts as the day's capture. A boot-time
+    # catch-up at 09:00 sees a partial feed (the snapshot resets ~08:30); if it
+    # marked the day done, a later boot after 22:00 would skip the full day.
+    grep -qE "^=== $(date +%F)T(2[0-3]):[0-5][0-9]:.* done ===$" "$log"
 }
 
 backup_present_today() {
