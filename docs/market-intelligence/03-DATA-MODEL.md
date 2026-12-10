@@ -6,7 +6,7 @@
 **Date:** 2026-11-19
 **STATUS:** APPROVED - implemented (FPI-002 Phases A–B; FPI-003 held-out gate columns + `job_alerts`, see 07-TICKET-FPI-003.md; Phase 2 `features` schema, see 1.11)
 **LAST UPDATED:** 2026-12-05
-**STATUS EVIDENCE:** 2026-12-05 — deployment-dump audit: the live `pgdata/` cluster (8,630,604 `mandi_prices` rows, max `2026-11-25`, plain PostgreSQL 18) is public-only — no Phase 1 masters, no `features`/`backtests` schemas, no TimescaleDB extension. The cloud guide applies `009`/`010`/`011` and rebuilds Phase 1 after restore (guide §7.4); verified on the restored copy (8,238,442 aggregates). Fresh-install migration fixed: `db/init/010_phase2_feature_pipeline.sql` now drops the v1 `features.dim_*` layout (created earlier in the same run by `008_feature_store.sql`) before creating v2, so `features.mandi_neighbours` references `public.mandi_master` (verified on a scratch PostgreSQL 18.7 cluster: all `db/init/*.sql` applied cleanly, `\d features.mandi_neighbours` shows `mandi_neighbours_mandi_id_fkey → mandi_master`; full suite `Ran 160 tests — OK`).
+**STATUS EVIDENCE:** 2026-12-05 — deployment-dump audit: the live `pgdata/` cluster (8,630,604 `mandi_prices` rows at dump time, max `2026-11-25`, plain PostgreSQL 18; the first daily ingest then brought it to 8,637,247 rows, max `2026-12-05` — PLAN §17) is public-only — no Phase 1 masters, no `features`/`backtests` schemas, no TimescaleDB extension. The cloud guide applies `009`–`012` and rebuilds Phase 1 after restore (guide §7.4); verified on the restored copy (8,238,442 aggregates). `012_forecast_accuracy.sql` adds the live-accuracy unique index and the `backtests.v_forecast_*` views (§1.4). Fresh-install migration fixed: `db/init/010_phase2_feature_pipeline.sql` now drops the v1 `features.dim_*` layout (created earlier in the same run by `008_feature_store.sql`) before creating v2, so `features.mandi_neighbours` references `public.mandi_master` (verified on a scratch PostgreSQL 18.7 cluster: all `db/init/*.sql` applied cleanly, `\d features.mandi_neighbours` shows `mandi_neighbours_mandi_id_fkey → mandi_master`; full suite `Ran 160 tests — OK`).
 **STATUS EVIDENCE:** 2026-11-26 — `db/init/008_feature_store.sql` applied to the live dev DB (twice, idempotent); `features.price_features` is a Timescale hypertable; `tests/test_features.py` 20/20 OK incl. the leakage perturbation test; full suite 86 tests OK.
 **STATUS EVIDENCE:** 2026-11-25 — `db/init/003_recommendation_quality.sql` defines `model_selection.holdout_mape` / `naive_mape`; `db/init/004_gate_holdout.sql` (idempotent ALTER) and `005_job_alerts.sql` applied to a clean Postgres 18 and verified by the FPI-003 tests (`tests/test_phase_b.py::TestDataHealth` etc.).
 
@@ -76,11 +76,20 @@ Yesterday's forecast vs actual — closes the accuracy loop.
 | mandi | text | |
 | forecast_for_date | date | |
 | forecast_price | numeric | |
-| actual_price | numeric | modal price as reported |
-| abs_error | numeric | |
+| actual_price | numeric | daily aggregate the model was fitted on (mean modal, or arrival-weighted VWAP when `arrivals_tonnes` exists) — not a raw variety row |
+| abs_error | numeric | `abs(actual_price - forecast_price)` |
 | model | text | |
 | horizon_days | int | horizon of the evaluated forecast (default 7; FPI-002 B1) |
 | evaluated_at | timestamptz | |
+
+Unique index: `(commodity, mandi, forecast_for_date, model, horizon_days)` —
+`db/init/012_forecast_accuracy.sql`; re-running `evaluate_yesterday()` is
+idempotent. The same migration adds the live-accuracy views in `backtests`:
+`v_forecast_vs_actual` (forecast and actual side by side, with signed error,
+absolute error and APE), `v_forecast_accuracy` (per commodity × model ×
+horizon: n, MAE, MAPE, median APE), and `v_forecast_accuracy_by_commodity`
+(per commodity: n, MAE, MAPE). `scripts/accuracy_report.py` prints the
+30-day per-commodity table and `run_daily.sh` appends it to the daily log.
 
 ### 1.4a `horizon_selection` (FPI-002 B1)
 

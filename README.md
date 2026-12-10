@@ -21,7 +21,7 @@ data.gov.in feed ──► daily_collect (catch-up ingest, idempotent)
           │            │                        model_registry, forecast_actuals,
           │            │                        forecast_evaluations, job_alerts
           ▼            ▼
-   FastAPI (api)   scheduler (06:30 IST, in-container)
+   FastAPI (api)   scheduler (22:00 IST, in-container)
      │  /api/v1/prices/* /forecasts /accuracy/summary
      │  /admin/* (X-Admin-Token), /admin/health (public aggregates)
      ▼
@@ -71,11 +71,24 @@ rows it created itself (`source = 'ci-seed-only'`).
 ## Run the daily import (manual catch-up)
 
 ```bash
-bash services/forecast/scripts/run_daily.sh
+# Local pgdata/ cluster on 5433: do not start the compose PG16 db.
+FPI_SKIP_PODMAN=1 bash services/forecast/scripts/run_daily.sh
 ```
 
 This runs the same job as the scheduler: backfill/ingest, forecast refresh,
-retention, and data-health checks.
+retention, data-health checks, and the accuracy report. It appends to
+`services/forecast/logs/fpi_daily.log`; set `FPI_LOG_DIR` to override.
+
+On this dev host the job is also installed in cron through
+`deploy/local/fpi-cron.sh` (22:00 forecast, 02:00 backup, 15-minute health
+check, plus an `@reboot catchup` that fills in a daily run or backup missed
+while the laptop was off). The 22:00 slot is deliberate: data.gov.in replaces
+its snapshot at ~08:30 IST and only carries the current day, so an evening run
+captures the finished day. The wrapper starts the `pgdata/` cluster when it is
+down, sets `FPI_SKIP_PODMAN=1`, and uses a lock so cron and catch-up never
+overlap. Logs land in `logs/cron-*.log`. The cloud VM uses the compose
+`scheduler` instead, plus the host cron in
+`docs/forecast/cloud-deployment-nirvana.md` §9–§10.
 
 ## Rebuild the Phase 1 data foundation (masters, data quality, aggregates)
 
@@ -100,8 +113,13 @@ Idempotent — safe to rerun.
 ```bash
 cd services/forecast
 .venv/bin/python -m app.forecasting.run          # generate + store forecasts
-.venv/bin/python scripts/backtest.py --top 500   # honest backtest + registry
+.venv/bin/python scripts/backtest.py --top 300 --folds 4 --recent-days 14
+                                                 # backtest the serving pairs
 .venv/bin/python scripts/evaluate_live.py        # forecast-vs-actual monitoring
+.venv/bin/python scripts/backfill_evaluations.py --days 90
+                                                 # fill evaluations missed by a gap
+.venv/bin/python scripts/accuracy_report.py --days 30
+                                                 # MAPE/MAE per commodity
 .venv/bin/python scripts/data_quality.py         # data-quality checks + alerts
 .venv/bin/python -m features.build               # Phase 2 feature store build (features.price_features)
 ```
@@ -110,7 +128,9 @@ cd services/forecast
 
 See `docs/forecast/deployment_runbook.md` (start, health, manual runs,
 restore, rollback). All compose services run `restart: unless-stopped` with
-health checks; the scheduler runs inside compose, not laptop cron.
+health checks; the scheduler runs inside compose. The dev-host fallback is
+`deploy/local/fpi-cron.sh`, installed in this machine's crontab (daily 22:00,
+backup 02:00, healthcheck every 15 minutes).
 
 For a cloud VM (Nirvana Labs, single VM, HTTPS, PostgreSQL 18 restore,
 nightly backups, cost comparison), see

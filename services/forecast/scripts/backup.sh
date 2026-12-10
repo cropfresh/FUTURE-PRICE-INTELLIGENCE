@@ -36,32 +36,44 @@ fi
 echo "wrote $FILE ($(du -h "$FILE" | cut -f1)) — verified"
 
 # --- tiered retention: 7 daily, 4 weekly, 3 monthly ---
-# Weekly = newest dump per ISO week beyond the 7 daily; monthly = newest per
-# calendar month beyond those. Simple approach: keep 7 newest, then the newest
-# dump of each of the last 4 ISO weeks, then the newest of each of the last
-# 3 months.
-keep_list=$(ls -1t "$OUT_DIR"/fpi-db-*.sql.gz | head -7)
-for f in $(ls -1t "$OUT_DIR"/fpi-db-*.sql.gz); do
-    base=$(basename "$f")
-    case " $keep_list " in *" $base "*) continue ;; esac
-    # week bucket = year-Wweek from the stamp
-    d="${base#fpi-db-}"; d="${d%%-*}"
-    week=$(date -d "${d:0:4}-${d:4:2}-${d:6:2}" +%G-W%V 2>/dev/null || echo "$d")
-    month="${d:0:6}"
-    if ! echo "$keep_list" | grep -q "W${week}\b" 2>/dev/null; then
-        wk_file=$(ls -1t "$OUT_DIR"/fpi-db-*.sql.gz | while read -r c; do
-            cd_stem=$(basename "$c"); cd_stem="${cd_stem#fpi-db-}"; cd_stem="${cd_stem%%-*}"
-            cd_week=$(date -d "${cd_stem:0:4}-${cd_stem:4:2}-${cd_stem:6:2}" +%G-W%V 2>/dev/null || echo x)
-            [ "$cd_week" = "$week" ] && echo "$c" && break
-        done | head -1)
-        if [ -n "$wk_file" ]; then keep_list="$keep_list $wk_file"; fi
-    fi
-done
-# Prune everything not in keep_list that is older than 3 months.
-cutoff=$(date -d "-3 months" +%Y%m%d)
-for f in $(ls -1t "$OUT_DIR"/fpi-db-*.sql.gz); do
-    base=$(basename "$f")
-    case " $keep_list " in *" $base "*) continue ;; esac
-    d="${base#fpi-db-}"; d="${d%%-*}"
-    if [ "$d" -lt "$cutoff" ]; then rm -f "$f"; fi
+# Keep the newest 7 dumps, then the newest dump of each of the last 4 ISO
+# weeks, then the newest of each of the last 3 calendar months (at most 14).
+# Arrays keep paths with spaces intact (the repo path contains one on the dev
+# host); `for f in $(ls ...)` would split them.
+mapfile -t sorted < <(ls -1t "$OUT_DIR"/fpi-db-*.sql.gz)
+keep=("${sorted[@]:0:7}")
+
+pick_buckets() {
+    local kind="$1" max="$2" f base stamp bucket n=0
+    local -a seen=()
+    for f in "${sorted[@]}"; do
+        base="${f##*/}"
+        stamp="${base#fpi-db-}"; stamp="${stamp%%-*}"
+        if [ "$kind" = "week" ]; then
+            bucket=$(date -d "${stamp:0:4}-${stamp:4:2}-${stamp:6:2}" +%G-W%V 2>/dev/null || echo "$stamp")
+        else
+            bucket="${stamp:0:6}"
+        fi
+        local dup=0 s
+        for s in "${seen[@]}"; do
+            [ "$s" = "$bucket" ] && dup=1 && break
+        done
+        [ "$dup" -eq 1 ] && continue
+        seen+=("$bucket")
+        keep+=("$f")
+        n=$((n + 1))
+        [ "$n" -ge "$max" ] && break
+    done
+    return 0
+}
+pick_buckets week 4
+pick_buckets month 3
+
+for f in "${sorted[@]}"; do
+    kept=0
+    for k in "${keep[@]}"; do
+        [ "$f" = "$k" ] && kept=1 && break
+    done
+    [ "$kept" -eq 1 ] && continue
+    rm -f -- "$f"
 done

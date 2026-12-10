@@ -49,14 +49,17 @@ def _has_arrivals(cur) -> bool:
     return cur.fetchone()[0]
 
 
+def _weight_exprs(cur) -> tuple[str, str]:
+    """SQL for the optional arrival weights; zero when the column is absent."""
+    if _has_arrivals(cur):
+        return ("sum(CASE WHEN arrivals_tonnes > 0 THEN arrivals_tonnes END)",
+                "sum(modal_price * CASE WHEN arrivals_tonnes > 0 THEN arrivals_tonnes END)")
+    return ("0::numeric", "0::numeric")
+
+
 def load_daily_series(cur, commodity: str, mandi: str):
     """Return (dates, prices, per-day record counts); prices are float."""
-    if _has_arrivals(cur):
-        w_sum = "sum(CASE WHEN arrivals_tonnes > 0 THEN arrivals_tonnes END)"
-        w_price = "sum(modal_price * CASE WHEN arrivals_tonnes > 0 THEN arrivals_tonnes END)"
-    else:
-        w_sum = "0::numeric"
-        w_price = "0::numeric"
+    w_sum, w_price = _weight_exprs(cur)
     sql = (_PRICE_EXPR.replace("%(m)s", "%s"))
     cur.execute(
         f"""SELECT d.arrival_date, {sql}::float, d.record_count
@@ -80,3 +83,30 @@ def load_daily_series(cur, commodity: str, mandi: str):
     )
     rows = cur.fetchall()
     return [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows]
+
+
+def load_daily_actuals(cur, for_date) -> dict[tuple[str, str], float]:
+    """Return {(commodity, mandi): price} for one date, using the same
+    aggregation rule as load_daily_series (so a forecast is judged against
+    exactly the series it was fitted on)."""
+    w_sum, w_price = _weight_exprs(cur)
+    sql = (_PRICE_EXPR.replace("%(m)s", "%s"))
+    cur.execute(
+        f"""SELECT d.commodity, d.mandi, {sql}::float
+            FROM (
+                SELECT commodity, mandi,
+                       avg(modal_price) AS avg_modal,
+                       min(modal_price) AS min_modal,
+                       percentile_cont(0.5) WITHIN GROUP (ORDER BY modal_price) AS med_modal,
+                       {w_sum} AS w_sum,
+                       {w_price} AS w_price
+                FROM mandi_prices
+                WHERE arrival_date = %s
+                  AND modal_price IS NOT NULL AND modal_price > 0
+                GROUP BY commodity, mandi
+            ) AS d
+            WHERE {sql} IS NOT NULL""",
+        (AGG_METHOD, AGG_METHOD, AGG_METHOD, for_date,
+         AGG_METHOD, AGG_METHOD, AGG_METHOD),
+    )
+    return {(r[0], r[1]): float(r[2]) for r in cur.fetchall()}

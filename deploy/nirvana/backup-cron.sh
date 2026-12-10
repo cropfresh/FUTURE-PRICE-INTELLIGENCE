@@ -15,15 +15,22 @@
 # rclone sync mirrors the retained set, so the bucket does not grow forever.
 set -euo pipefail
 
-cd /opt/cropfresh
+APP_DIR="${FPI_APP_DIR:-/opt/cropfresh}"
+cd "$APP_DIR"
+
+# Use the PostgreSQL 18 client on hosts where the default pg_dump is newer.
+# The cloud VM installs PG18 as the default; local cron sets PG_BIN.
+export PATH="${PG_BIN:-/usr/lib/postgresql/18/bin}:$PATH"
 
 # shellcheck disable=SC1091
-set -a
-. ./.env
-set +a
+if [ -f ./.env ]; then
+    set -a
+    . ./.env
+    set +a
+fi
 
 export DATABASE_URL="${DATABASE_URL:-postgres://cropfresh:${POSTGRES_PASSWORD}@127.0.0.1:5433/market_intel}"
-export FPI_BACKUP_DIR="${FPI_BACKUP_DIR:-/opt/cropfresh/backups}"
+export FPI_BACKUP_DIR="${FPI_BACKUP_DIR:-$APP_DIR/backups}"
 
 pg_isready -q -h 127.0.0.1 -p 5433 -d market_intel || {
     echo "database is not reachable on 127.0.0.1:5433" >&2

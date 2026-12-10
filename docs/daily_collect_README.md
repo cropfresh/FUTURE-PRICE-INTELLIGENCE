@@ -6,7 +6,7 @@
 
 ## Why
 
-The old import was a schedule (docker-compose `scheduler` service, 06:30 IST, writing `public.mandi_prices`). The laptop is not always on at 06:30, so days were missed, and the rows never landed in the curated `market_intel.mandi_prices` table that holds the 2020–2026 history. The scheduler is now disabled and this command replaces it.
+The old import was a schedule (docker-compose `scheduler` service, 06:30 IST, writing `public.mandi_prices`). The laptop is not always on at 06:30, so days were missed, and the rows never landed in the curated `market_intel.mandi_prices` table that holds the 2020–2026 history. This command now updates the curated table; the forecast service keeps its own `public.mandi_prices` current through `deploy/local/fpi-cron.sh` (22:00 IST, see below).
 
 ## How to run
 
@@ -88,13 +88,13 @@ SELECT * FROM market_intel.daily_import_log ORDER BY run_id DESC LIMIT 5;
 | Gap report SQL | `scripts/sql/003_gap_report.sql` |
 | Compat view (old column names over curated data) | `public.mandi_prices_curated` (`scripts/sql/004_compatibility_view.sql`) |
 
-## How the old job was disabled, and how to re-enable it
+## Relationship to the forecast scheduler
 
-The docker-compose `scheduler` service (which ran `scripts/scheduler.py` →
-`scripts/run_daily.sh` every 06:30 IST, writing `public.mandi_prices`) is
-commented out in `docker-compose.yml` with a `DISABLED 2026-11-25` marker.
-Nothing was deleted. To re-enable it: uncomment the block and run
-`podman compose -f docker-compose.yml up -d scheduler`. No cron entry existed
-on this laptop (`crontab -l` is empty), and no systemd timer was installed.
-The old write path itself (`app/ingestion`, the `/admin/ingest/mandi`
-endpoint) still works and still writes `public.mandi_prices`.
+The docker-compose `scheduler` service was disabled on 2026-11-25 and then
+re-enabled for FPI-003: it runs `scripts/scheduler.py` → `scripts/run_daily.sh`
+at 22:00 IST (`FPI_RUN_HOUR_IST`) inside the API image and writes
+`public.mandi_prices` for the forecast service. On this laptop the equivalent
+runs from crontab via `deploy/local/fpi-cron.sh daily` (also 22:00 IST). Both
+paths use the same data.gov.in feed but different tables, so they do not
+conflict. The old write path in `app/ingestion` and the `/admin/ingest/mandi`
+endpoint still work and still write `public.mandi_prices`.

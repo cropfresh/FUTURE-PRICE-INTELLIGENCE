@@ -2,7 +2,7 @@
 
 **STATUS:** PROPOSED
 **LAST UPDATED:** 2026-12-05
-**STATUS EVIDENCE:** Docs-only runbook, not yet executed on Nirvana. 2026-12-05: the deployment source is now a tested tag — `v2026.12.05`, with CI runs `47482073365` and `47485129939` green (forecast 160 tests, dashboard build, Hadolint); §3.1 and Appendix A use it. Validated on 2026-11-30 with Docker Compose v5.8.1 (`docker compose ... config -q` → OK; only Caddy 80/443, API `127.0.0.1:8000`, and DB `127.0.0.1:5433` published, scheduler `FPI_LOG_DIR=/srv/logs`), Caddy v2.11.9 (`caddy validate` → Valid configuration), and `bash -n` on all four scripts. `prune-backups.sh` was tested on 53 synthetic dumps across 2026-08→11 → kept 10 (7 newest + weekly/monthly representatives), removed 43; an empty directory is a no-op. A local PG18.7 `pg_dump -Fc -Z gzip:6` → `pg_restore` round-trip was run on a scratch cluster (2 rows restored). 2026-12-05: a fresh 8,630,604-row dump was created (`fpi-live-20261205.dump`, 921 MB, SHA-256 `38e1ea10…`) and restored on PG18.7 in 5m55s with matching counts; the dump is **public-only** (no Phase 1 masters, no `features`/`backtests`, no TimescaleDB extension), so §7.4 was added and verified on the restored copy: `009`/`010`/`011` apply cleanly and `phase1_build.py --all` built 8,238,442 daily aggregates. The `timescale/timescaledb:2.32.1-pg18` tag was confirmed on Docker Hub; the live server is PostgreSQL 18.7 and the host's default `pg_dump` is 19.0, so the guide explicitly uses `/usr/lib/postgresql/18/bin/pg_dump` and matching restore clients. Nirvana pricing/instance/region/firewall facts and the VPC/firewall/VM API request shapes were checked at `nirvanalabs.io/pricing` and `docs.nirvanalabs.io` on 2026-11-30 / 2026-12-02. No VM was provisioned and no command was run against a Nirvana account.
+**STATUS EVIDENCE:** Docs-only runbook, not yet executed on Nirvana. 2026-12-05: the deployment source is now a tested tag — `v2026.12.05`, with CI runs `47482073365` and `47485129939` green (forecast 160 tests, dashboard build, Hadolint); §3.1 and Appendix A use it. Validated on 2026-11-30 with Docker Compose v5.8.1 (`docker compose ... config -q` → OK; only Caddy 80/443, API `127.0.0.1:8000`, and DB `127.0.0.1:5433` published, scheduler `FPI_LOG_DIR=/srv/logs`), Caddy v2.11.9 (`caddy validate` → Valid configuration), and `bash -n` on all four scripts. `prune-backups.sh` was tested on 53 synthetic dumps across 2026-08→11 → kept 10 (7 newest + weekly/monthly representatives), removed 43; an empty directory is a no-op. A local PG18.7 `pg_dump -Fc -Z gzip:6` → `pg_restore` round-trip was run on a scratch cluster (2 rows restored). 2026-12-05: a fresh 8,630,604-row dump was created (`fpi-live-20261205.dump`, 921 MB, SHA-256 `38e1ea10…`) and restored on PG18.7 in 5m55s with matching counts; the dump is **public-only** (no Phase 1 masters, no `features`/`backtests`, no TimescaleDB extension), so §7.4 was added and verified on the restored copy: `009`/`010`/`011` apply cleanly and `phase1_build.py --all` built 8,238,442 daily aggregates (the later `012_forecast_accuracy.sql` was applied and checked on the live and scratch clusters). The `timescale/timescaledb:2.32.1-pg18` tag was confirmed on Docker Hub; the live server is PostgreSQL 18.7 and the host's default `pg_dump` is 19.0, so the guide explicitly uses `/usr/lib/postgresql/18/bin/pg_dump` and matching restore clients. Nirvana pricing/instance/region/firewall facts and the VPC/firewall/VM API request shapes were checked at `nirvanalabs.io/pricing` and `docs.nirvanalabs.io` on 2026-11-30 / 2026-12-02. 2026-12-05 (step 10): `run_daily.sh` was run manually on the live 8.6M-row cluster (exit 0; +6,643 rows, latest arrival 2026-12-05); the serving-pair selector now ranks distinct arrival days with ≥37-day history (160 pairs, 95 gate-passing) and `012_forecast_accuracy.sql` adds the live MAPE/MAE views — §8.1–§8.4 document the backtest-first order and the accuracy queries. No VM was provisioned and no command was run against a Nirvana account.
 
 This is the end-to-end guide for putting CropFresh FPI on one Nirvana Labs VM:
 provision, harden, restore the real database, start the six-service base stack
@@ -32,7 +32,7 @@ cheapest VPS, and there are much cheaper options if cost is the only criterion.
 | Cheapest alternative | Hetzner CX33 (4 vCPU/8 GB/80 GB NVMe) ≈ **$10/month**, or OVHcloud VPS-2 ≈ **₹810/month + GST** (Mumbai often sold out) |
 
 **Do not use 4 GB RAM** to save $12/month. The Next.js production build, the
-PostgreSQL working set, and the 06:30 IST daily job overlap; 4 GB + swap is an
+PostgreSQL working set, and the 22:00 IST daily job overlap; 4 GB + swap is an
 OOM risk. 8 GB is the practical minimum.
 
 **Latency warning.** `us-sva-2` is San Jose, California. From India that is
@@ -52,7 +52,7 @@ Browser ──HTTPS──► Caddy (80/443)
                                                           │
                     ┌─────────────────────────────────────┼──────────────┐
                     ▼                                     ▼              ▼
-              scheduler (06:30 IST)                  db (PG18)      redis / minio
+              scheduler (22:00 IST)                  db (PG18)      redis / minio
               run_daily.sh: ingest → forecast →      TimescaleDB    internal only
               retention → data_health
 ```
@@ -733,28 +733,33 @@ Notes:
   but **not** the Phase 1 masters (`state_master`, `district_master`,
   `commodity_master`, `mandi_master`, `daily_mandi_price_aggregates`), the
   `features`/`backtests` schemas, or the TimescaleDB extension (the source is
-  plain PostgreSQL 18). §7.4 applies the idempotent 009/010/011 migrations and
+  plain PostgreSQL 18). §7.4 applies the idempotent 009–012 migrations and
   rebuilds Phase 1 before the app is served. Do not apply 008; 010 supersedes
   it. For a later release with a new `db/init/NNN` file, apply only that file.
 
 ### 7.4 Apply missing schemas and rebuild Phase 1
 
 The 2026-12-05 dump is public-only (see §7.3), so apply the idempotent
-Phase 1/2/3 migrations and rebuild the masters and daily aggregates before
-serving traffic. Run the build inside the API image, which has the Python
-dependencies:
+Phase 1/2/3 + accuracy migrations and rebuild the masters and daily aggregates
+before serving traffic. Run the build inside the API image, which has the
+Python dependencies:
 
 ```bash
 cd /opt/cropfresh
 for f in 009_phase1_data_foundation.sql \
          010_phase2_feature_pipeline.sql \
-         011_phase3_baselines.sql; do
+         011_phase3_baselines.sql \
+         012_forecast_accuracy.sql; do
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "db/init/$f"
 done
 
 docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
   run --rm --no-deps api python scripts/phase1_build.py --all
 ```
+
+`012` adds the live-accuracy views (`backtests.v_forecast_vs_actual`,
+`v_forecast_accuracy`, `v_forecast_accuracy_by_commodity`) and the unique
+index that makes `forecast_evaluations` idempotent. It is safe to re-apply.
 
 The build reads ~8.6M raw rows and writes ~8.2M daily aggregates; on 2 vCPU it
 takes roughly 10–30 minutes. It is idempotent, so a retry is safe. Expected
@@ -791,12 +796,17 @@ psql "$DATABASE_URL" -P pager=off -c \
   "SELECT (SELECT count(*) FROM state_master) AS states,
           (SELECT count(*) FROM mandi_master) AS mandis,
           (SELECT count(*) FROM daily_mandi_price_aggregates) AS aggregates;"
+
+psql "$DATABASE_URL" -P pager=off -c \
+  "SELECT count(*) AS evaluated_forecasts FROM backtests.v_forecast_vs_actual;"
 ```
 
 Compare `mandi_prices` rows and `max(arrival_date)` with the values recorded on
 the laptop in §3.4. They must match. If they do not, stop and re-check whether
 you dumped the live DB or a stale copy. `states`, `mandis` and `aggregates` must
-be non-zero; `features` and `backtests` must contain tables after §7.4.
+be non-zero; `features` and `backtests` must contain tables after §7.4. The
+accuracy view is legitimately empty right after a restore — evaluations appear
+the day after forecasts target a date (§8.4).
 
 ---
 
@@ -830,7 +840,29 @@ curl -fsS "https://${API_DOMAIN}/api/v1/prices/current?limit=1" | jq .
 Caddy obtains certificates on first start. If it cannot, check §13 before
 changing anything.
 
-### 8.1 Run the daily job once
+### 8.1 Backtest the serving pairs once
+
+The daily job only forecasts pairs with a passing backtest row in
+`model_selection` (that is the honesty gate). A restored dump carries the
+source machine's rows, which may cover pairs that are no longer active. Run the
+recent backtest once before the first daily run, then repeat it weekly (for
+example Monday at 22:00 IST); the scheduler itself only runs the daily job:
+
+```bash
+cd /opt/cropfresh
+docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+  run --rm --no-deps api python scripts/backtest.py \
+  --top 300 --folds 4 --recent-days 14
+```
+
+It ranks pairs by distinct arrival days with enough history (≥37 days), so new
+mandis with many varieties but little history do not crowd out forecastable
+pairs. Expected output is a single dict ending
+`'gate_passing': <n>`. A quick smoke test that skips the gate is
+`FPI_SERVE_UNGATED=1` on the daily job, but those rows are marked `UNTESTED` and
+must not be presented as validated.
+
+### 8.2 Run the daily job once
 
 This verifies ingestion, forecasting, retention, and data health end to end.
 Avoid starting it between 06:25 and 06:45 IST, when the scheduler may be running
@@ -855,7 +887,7 @@ docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml 
 
 The log must end with `=== ... done ===` and no `run_daily.sh failed` line.
 
-### 8.2 Populate futures (optional, one-off)
+### 8.3 Populate futures (optional, one-off)
 
 The dashboard futures strip reads `futures_prices`. The daily job does not
 ingest NCDEX, so the table stays empty until you call the admin endpoint:
@@ -869,8 +901,60 @@ curl -fsS -X POST "https://${API_DOMAIN}/admin/ingest/ncdex?days=1" \
 Futures are exchange-traded contract prices, never mandi/farmer prices or
 forecasts. The real-data test
 `tests/test_dashboard_contract.py::FuturesContract` needs at least one row; the
-crop-view happy-path tests need fresh arrivals from §8.1. Both are expected to
+crop-view happy-path tests need fresh arrivals from §8.2. Both are expected to
 fail on a just-restored database until those two steps run.
+
+### 8.4 Accuracy tracking (forecast vs actual)
+
+Every daily run stores forecasts in `price_forecasts`, then
+`engine.evaluate_yesterday()` scores the forecasts whose target date was
+yesterday and writes one row per forecast to `forecast_evaluations`. The actual
+is the same daily aggregate the model was fitted on (mean modal price, or
+arrival-weighted VWAP when `arrivals_tonnes` is present) — not a raw
+variety/grade row, which can appear several times per pair/date.
+
+`db/init/012_forecast_accuracy.sql` exposes the comparison in the `backtests`
+schema, next to the offline baseline results:
+
+| Object | Grain | Contents |
+|---|---|---|
+| `backtests.v_forecast_vs_actual` | one row per evaluated forecast | commodity, mandi, target date, model, horizon, forecast, actual, signed error, absolute error, absolute percentage error |
+| `backtests.v_forecast_accuracy` | commodity × model × horizon | n, MAE, MAPE, median APE, first/last date |
+| `backtests.v_forecast_accuracy_by_commodity` | commodity | n, MAE, MAPE, first/last date |
+
+The offline `backtests.baseline_*` tables remain the walk-forward model-selection
+evidence; these views are the live, out-of-sample record.
+
+```sql
+-- Per commodity, last 30 days
+SELECT commodity, count(*) AS n,
+       round(avg(abs_error)::numeric, 2) AS mae,
+       round((avg(abs_error / NULLIF(actual_price, 0)) * 100)::numeric, 2)
+           AS mape_pct
+FROM backtests.v_forecast_vs_actual
+WHERE forecast_for_date >= current_date - 30
+GROUP BY commodity
+ORDER BY mape_pct NULLS LAST, commodity;
+
+-- Side-by-side for one pair
+SELECT forecast_for_date, model, horizon_days, forecast_price, actual_price,
+       error, abs_pct_error
+FROM backtests.v_forecast_vs_actual
+WHERE commodity = 'Tomato' AND mandi = '...'
+ORDER BY forecast_for_date DESC
+LIMIT 30;
+```
+
+Print the per-commodity table from the scheduler:
+
+```bash
+docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+  exec scheduler python scripts/accuracy_report.py --days 30
+```
+
+`run_daily.sh` appends this report to `/srv/logs/fpi_daily.log` every day. The
+first days after deployment show no evaluations by design: a forecast made
+today targets tomorrow and is scored only once that date's actual arrives.
 
 ---
 
@@ -879,12 +963,12 @@ fail on a just-restored database until those two steps run.
 ### 9.1 Nightly logical backup
 
 `deploy/nirvana/backup-cron.sh` reuses the tested
-`services/forecast/scripts/backup.sh` (gzip integrity + size check), then
-enforces the documented **7 daily / 4 weekly / 3 monthly** retention with
-`deploy/nirvana/prune-backups.sh`. The base script's own prune only removes
-dumps older than 3 months, so do not skip the wrapper on a 100 GB volume. The
-backup runs on the host with the PostgreSQL 18 client and the localhost-only DB
-port.
+`services/forecast/scripts/backup.sh` (gzip integrity + size check, then the
+documented **7 daily / 4 weekly / 3 monthly** retention) and runs
+`deploy/nirvana/prune-backups.sh` again for the same retention plus the offsite
+copy. Both scripts are space-safe and idempotent, so the second prune is
+harmless. The backup runs on the host with the PostgreSQL 18 client and the
+localhost-only DB port.
 
 Test it manually first:
 
@@ -906,7 +990,8 @@ crontab -e
 0 2 * * * /opt/cropfresh/deploy/nirvana/backup-cron.sh >> /home/ubuntu/fpi-backup.log 2>&1
 ```
 
-This runs at 02:00 IST, before the 06:30 IST forecast job. It is independent of
+This runs at 02:00 IST, after the previous evening's 22:00 IST forecast job and
+before the next one. It is independent of
 the scheduler: the scheduler does **not** call `backup.sh` today. The log path
 is under `/home/ubuntu` because an `ubuntu` cron job cannot create files in
 `/var/log` without extra permissions.
@@ -1214,10 +1299,11 @@ pg_restore --no-owner --no-privileges --exit-on-error --dbname="$DATABASE_URL" "
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "SELECT timescaledb_post_restore();"
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "ANALYZE;"
 
-# The 2026-12-05 dump is public-only: apply 009/010/011 and rebuild Phase 1.
+# The 2026-12-05 dump is public-only: apply 009–012 and rebuild Phase 1.
 for f in 009_phase1_data_foundation.sql \
          010_phase2_feature_pipeline.sql \
-         011_phase3_baselines.sql; do
+         011_phase3_baselines.sql \
+         012_forecast_accuracy.sql; do
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "db/init/$f"
 done
 docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
@@ -1227,11 +1313,18 @@ docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml 
 docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml ps
 curl -fsS "https://${API_DOMAIN}/admin/health" | jq '{status, db_ok: .db.ok}'
 
-# First daily run (fresh arrivals/forecasts) + optional NCDEX futures.
+# Backtest the serving pairs once, then the first daily run.
+docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+  run --rm --no-deps api python scripts/backtest.py \
+  --top 300 --folds 4 --recent-days 14
 docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
   exec scheduler bash scripts/run_daily.sh
 curl -fsS -X POST "https://${API_DOMAIN}/admin/ingest/ncdex?days=1" \
   -H "X-Admin-Token: ${ADMIN_API_TOKEN}" | jq .
+
+# Live accuracy: MAPE/MAE per commodity (empty until target dates arrive).
+docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+  exec scheduler python scripts/accuracy_report.py --days 30
 ```
 
 ## Appendix B — what each new file is

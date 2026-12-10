@@ -61,9 +61,10 @@ Before starting work on a task:
 
 - **Forecast service:** Python 3.12, FastAPI (`services/forecast/`)
 - **Dashboard:** Next.js 15, JavaScript, App Router (`services/dashboard/`)
-- **Database:** PostgreSQL 16 + TimescaleDB, initialized from `db/init/*.sql`
+- **Database:** PostgreSQL 16 + TimescaleDB in compose, PostgreSQL 18.7 on the dev `pgdata/` cluster and the cloud image, initialized from `db/init/*.sql`
 - **Containers:** `docker-compose.yml` (six services: db, redis, minio→silo, api, scheduler, dashboard — all `restart: unless-stopped`), run with **Podman** (`podman compose -f docker-compose.yml up -d`), not Docker
-- **Scheduling:** the compose `scheduler` service runs `services/forecast/scripts/scheduler.py` from the API image at 06:30 IST (`FPI_RUN_HOUR_IST`); host cron calling `run_daily.sh` is the fallback outside compose
+- **Scheduling:** the compose `scheduler` service runs `services/forecast/scripts/scheduler.py` from the API image at 22:00 IST (`FPI_RUN_HOUR_IST`; 22:00 because data.gov.in resets its snapshot at ~08:30 IST and only holds the current day); on the dev laptop `deploy/local/fpi-cron.sh` is installed in cron (daily 22:00, backup 02:00, healthcheck every 15 min, `@reboot catchup` for missed runs) against the `pgdata/` cluster
+- **Accuracy:** `forecast_evaluations` scores stored forecasts against the reported daily aggregate; `db/init/012_forecast_accuracy.sql` adds the idempotent unique index and the `backtests.v_forecast_*` MAPE/MAE views; `scripts/accuracy_report.py` prints the per-commodity table (also appended to the daily log)
 - **Ops (FPI-003):** failures/data-gap alerts land in `job_alerts` and surface at `GET /admin/health`; DB backups via `services/forecast/scripts/backup.sh`
 - Redis and MLflow are planned but not implemented (see `01-TECH-STACK.md`).
 

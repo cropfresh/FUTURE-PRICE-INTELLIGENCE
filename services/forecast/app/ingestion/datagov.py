@@ -106,14 +106,26 @@ def upsert_rows(conn: psycopg.Connection, rows: list[dict]) -> int:
 def fetch_page(client: httpx.Client, api_key: str, offset: int, limit: int) -> list[dict]:
     url = f"{config.DATA_GOV_BASE}"
     params = {"api-key": api_key, "limit": limit, "offset": offset, "format": "json"}
+    last_error: str | None = None
     for attempt in range(config.MAX_RETRIES):
-        resp = client.get(url, params=params, timeout=40)
-        if resp.status_code == 429:
-            wait = config.BACKOFF_BASE_SECONDS * (2**attempt)
+        wait = config.BACKOFF_BASE_SECONDS * (2**attempt)
+        try:
+            resp = client.get(url, params=params, timeout=40)
+        except httpx.TransportError as e:
+            # A transient read timeout used to abort the whole unattended daily
+            # run (2026-12-05); retry with backoff like a 429.
+            last_error = f"{type(e).__name__}: {e}"
+            log.warning("transport error at offset %s (%s); retrying in %ss",
+                        offset, last_error, wait)
+            time.sleep(wait)
+            continue
+        if resp.status_code == 429 or resp.status_code >= 500:
             retry_after = resp.headers.get("Retry-After")
             if retry_after and retry_after.isdigit():
                 wait = max(wait, int(retry_after))
-            log.warning("429 at offset %s; backing off %ss", offset, wait)
+            last_error = f"HTTP {resp.status_code}"
+            log.warning("%s at offset %s; backing off %ss",
+                        last_error, offset, wait)
             time.sleep(wait)
             continue
         resp.raise_for_status()
@@ -121,7 +133,9 @@ def fetch_page(client: httpx.Client, api_key: str, offset: int, limit: int) -> l
         if "error" in data:
             raise RuntimeError(f"data.gov.in error: {data['error']}")
         return data.get("records", [])
-    raise RuntimeError(f"rate-limited after {config.MAX_RETRIES} retries at offset {offset}")
+    raise RuntimeError(
+        f"fetch failed after {config.MAX_RETRIES} retries at offset {offset}: "
+        f"{last_error or 'unknown error'}")
 
 
 def ingest(

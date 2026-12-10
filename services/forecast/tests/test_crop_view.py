@@ -27,11 +27,29 @@ def _a_commodity():
     conn = psycopg.connect(os.environ.get("DATABASE_URL", DATABASE_URL_ENV["DATABASE_URL"]))
     try:
         with conn.cursor() as cur:
-            # A reportable commodity needs all four the crop view requires:
-            # fresh arrivals, geo coordinates, a stored forecast, and a
-            # passing held-out gate — the same bar the view applies.
+            # A reportable commodity needs all five the crop view requires:
+            # fresh arrivals, enough reporting days in the lookback window,
+            # geo coordinates, a stored forecast, and a passing held-out gate
+            # — the same bar the view applies.
             cur.execute(
-                """SELECT f.commodity, count(DISTINCT f.mandi) AS n
+                """WITH days AS (
+                       SELECT commodity, mandi,
+                              count(DISTINCT arrival_date) AS n
+                       FROM mandi_prices
+                       WHERE arrival_date > current_date - 30
+                         AND arrival_date <= current_date
+                         AND modal_price > 0
+                       GROUP BY 1, 2
+                   ), totals AS (
+                       SELECT commodity,
+                              count(DISTINCT arrival_date) AS total
+                       FROM mandi_prices
+                       WHERE arrival_date > current_date - 30
+                         AND arrival_date <= current_date
+                         AND modal_price > 0
+                       GROUP BY 1
+                   )
+                   SELECT f.commodity, count(DISTINCT f.mandi) AS n
                    FROM price_forecasts f
                    JOIN mandi_geo g ON g.mandi = f.mandi
                    JOIN mandi_prices p
@@ -40,9 +58,13 @@ def _a_commodity():
                    JOIN model_selection ms
                      ON ms.commodity = f.commodity AND ms.mandi = f.mandi
                     AND ms.holdout_mape IS NOT NULL AND ms.holdout_mape <= 0.12
+                   JOIN days d
+                     ON d.commodity = f.commodity AND d.mandi = f.mandi
+                   JOIN totals t ON t.commodity = f.commodity
                    WHERE f.generated_at::date >= (
                        SELECT max(arrival_date) FROM mandi_prices
                        WHERE commodity = f.commodity)
+                     AND d.n >= least(2, t.total)
                    GROUP BY f.commodity ORDER BY n DESC LIMIT 1""")
             row = cur.fetchone()
             if row:
@@ -125,17 +147,39 @@ def _a_state(commodity):
     try:
         with conn.cursor() as cur:
             cur.execute(
-                """SELECT g.state, count(*) AS n FROM price_forecasts f
+                """WITH days AS (
+                       SELECT commodity, mandi, max(state) AS state,
+                              count(DISTINCT arrival_date) AS n
+                       FROM mandi_prices
+                       WHERE arrival_date > current_date - 30
+                         AND arrival_date <= current_date
+                         AND modal_price > 0
+                       GROUP BY 1, 2
+                   ), totals AS (
+                       SELECT commodity,
+                              count(DISTINCT arrival_date) AS total
+                       FROM mandi_prices
+                       WHERE arrival_date > current_date - 30
+                         AND arrival_date <= current_date
+                         AND modal_price > 0
+                       GROUP BY 1
+                   )
+                   SELECT d.state, count(*) AS n
+                   FROM price_forecasts f
                    JOIN mandi_geo g ON g.mandi = f.mandi
                    JOIN model_selection ms ON ms.commodity = f.commodity
                         AND ms.mandi = f.mandi
+                   JOIN days d
+                     ON d.commodity = f.commodity AND d.mandi = f.mandi
+                   JOIN totals t ON t.commodity = f.commodity
                    WHERE f.commodity = %s
                      AND ms.holdout_mape IS NOT NULL
                      AND ms.holdout_mape <= 0.12
                      AND f.generated_at >= (
                          SELECT max(arrival_date) FROM mandi_prices
                          WHERE commodity = f.commodity)
-                   GROUP BY g.state ORDER BY n DESC LIMIT 1""", (commodity,))
+                     AND d.n >= least(2, t.total)
+                   GROUP BY d.state ORDER BY n DESC LIMIT 1""", (commodity,))
             row = cur.fetchone()
         return row[0] if row else None
     finally:

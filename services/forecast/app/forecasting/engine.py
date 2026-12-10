@@ -234,20 +234,29 @@ def evaluate_yesterday(conn: psycopg.Connection,
     Defaults to yesterday (the daily-job case); pass a date to backfill
     evaluations for days where both forecast and actual exist."""
     yesterday = for_date or (dt.date.today() - dt.timedelta(days=1))
+    from app.forecasting.series import load_daily_actuals
     with conn.cursor() as cur:
         cur.execute(
-            """SELECT pf.commodity, pf.mandi, pf.forecast_price, pf.model,
-                      pf.horizon_days, mp.modal_price
-               FROM price_forecasts pf
-               JOIN mandi_prices mp
-                 ON mp.commodity = pf.commodity AND mp.mandi = pf.mandi
-                AND mp.arrival_date = pf.forecast_for_date
-               WHERE pf.forecast_for_date = %s
-                 AND mp.modal_price IS NOT NULL""",
+            """SELECT commodity, mandi, forecast_price, model, horizon_days
+               FROM price_forecasts
+               WHERE forecast_for_date = %s""",
             (yesterday,),
         )
         rows = cur.fetchall()
-        for commodity, mandi, forecast_price, model, horizon_days, actual in rows:
+        if not rows:
+            return 0
+        # The actual is the same daily aggregate the forecaster was fitted on
+        # (not a raw row): a pair/date can have several variety/grade rows.
+        # Load it only when there is something to score: it aggregates the
+        # whole date, which is a wide scan on a multi-million-row table.
+        actuals = load_daily_actuals(cur, yesterday)
+        if not actuals:
+            return 0
+        inserted = 0
+        for commodity, mandi, forecast_price, model, horizon_days in rows:
+            actual = actuals.get((commodity, mandi))
+            if actual is None:
+                continue
             cur.execute(
                 """INSERT INTO forecast_evaluations
                        (commodity, mandi, forecast_for_date, forecast_price,
@@ -258,7 +267,8 @@ def evaluate_yesterday(conn: psycopg.Connection,
                  abs(float(actual) - float(forecast_price)), model,
                  int(horizon_days)),
             )
-    return len(rows)
+            inserted += cur.rowcount
+    return inserted
 
 
 def mape_for_commodity(conn: psycopg.Connection, commodity: str,

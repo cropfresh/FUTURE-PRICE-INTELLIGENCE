@@ -77,12 +77,18 @@ class RatesNearbyTest(unittest.TestCase):
         # Sorted by distance, ascending.
         dists = [m["distance_km"] for m in body["mandis"]]
         self.assertEqual(dists, sorted(dists))
-        # best is the max modal price among with-data mandis.
+        # best is the max modal price among all with-data mandis within the
+        # radius, which can be beyond the 25 nearest returned in `mandis`.
+        # `no_data`/`with_data_count` describe the full nearby set, not the
+        # truncated page, so judge them together.
         with_data = [m for m in body["mandis"] if m["price"]]
-        if with_data:
+        self.assertEqual(body["no_data"], body["with_data_count"] == 0)
+        if body["with_data_count"]:
             self.assertIsNotNone(body["best"])
-            self.assertEqual(body["best"]["modal_price"],
-                             max(m["price"]["modal_price"] for m in with_data))
+            if with_data:
+                self.assertGreaterEqual(
+                    body["best"]["modal_price"],
+                    max(m["price"]["modal_price"] for m in with_data))
         else:
             self.assertTrue(body["no_data"])
 

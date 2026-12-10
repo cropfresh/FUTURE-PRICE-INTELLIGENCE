@@ -28,16 +28,10 @@ log = logging.getLogger(__name__)
 
 
 def top_pairs(limit: int) -> list[tuple]:
+    from app.forecasting.selection import top_pairs as select_pairs
     with connect() as conn, conn.cursor() as cur:
-        cur.execute(
-            """SELECT commodity, mandi, count(*) AS n
-               FROM mandi_prices
-               WHERE modal_price IS NOT NULL
-                 AND arrival_date >= current_date - interval '14 days'
-               GROUP BY 1, 2 ORDER BY n DESC LIMIT %s""",
-            (limit,),
-        )
-        return [(r[0], r[1]) for r in cur.fetchall()]
+        return [(c, m) for c, m, _ in
+                select_pairs(cur, limit, recent_days=14)]
 
 
 def top_commodities(limit: int) -> list[str]:

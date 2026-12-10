@@ -6,7 +6,7 @@
 **Date:** 2026-11-19
 **STATUS:** APPROVED - implemented (see 05-TICKET-FPI-001.md, STATUS: IN PROGRESS; FPI-003 hosting/alerting changes below, 07-TICKET-FPI-003.md)
 **LAST UPDATED:** 2026-11-25
-**STATUS EVIDENCE:** 2026-11-25 — compose defines six services (`db`, `redis`, `minio`, `api`, `scheduler`, `dashboard`), all `restart: unless-stopped`; the scheduler runs `scripts/scheduler.py` from the API image at 06:30 IST; failures/alerts flow to `job_alerts` and `GET /admin/health` (`coverage`, `recent_alerts`); `scripts/backup.sh` does pg_dump → gzip with 14-dump retention. Verified in `docker-compose.yml` + FPI-003 tests.
+**STATUS EVIDENCE:** 2026-12-10 — compose defines six services (`db`, `redis`, `minio`, `api`, `scheduler`, `dashboard`), all `restart: unless-stopped`; the scheduler runs `scripts/scheduler.py` from the API image at 22:00 IST (`FPI_RUN_HOUR_IST`; moved from 06:30 because data.gov.in resets its snapshot at ~08:30 IST and only holds the current day); failures/alerts flow to `job_alerts` and `GET /admin/health` (`coverage`, `recent_alerts`); `scripts/backup.sh` does pg_dump → gzip with 14-dump retention. Verified in `docker-compose.yml` + FPI-003 tests.
 
 ---
 
@@ -58,11 +58,11 @@ Reads only from the API. Pages: price history + current prices, forecast with co
 ## 3. Data flow (forecast lifecycle)
 
 1. 06:00 IST — `mandi-daily` ingests yesterday's reported prices.
-2. 06:30 IST — `forecast-daily` regenerates forecasts up to +30 days; stores with CI + accuracy. **FPI-003:** forecasts may fall (no non-decreasing clamp); only pairs with a held-out backtest MAPE ≤ `GATE_MAPE` (12%) are generated — `run_daily` skips untested pairs unless `FPI_SERVE_UNGATED=1`.
+2. 22:00 IST — `forecast-daily` ingests the finished day and regenerates forecasts up to +30 days; stores with CI + accuracy. **FPI-003:** forecasts may fall (no non-decreasing clamp); only pairs with a held-out backtest MAPE ≤ `GATE_MAPE` (12%) are generated — `run_daily` skips untested pairs unless `FPI_SERVE_UNGATED=1`.
 3. 06:40 IST — evaluation job records MAE/MAPE per model/commodity in MLflow; latest accuracy is surfaced via API.
 4. EOD — `ncdex-eod` updates futures strip.
 5. On demand — dashboard reads current + forecast data; cache TTL: current prices 1h, forecasts 6h.
-6. **FPI-003 hosting:** the daily sequence (backfill → `daily_job.py` → retention → data-health) runs inside the compose `scheduler` service (same image as the API) at `FPI_RUN_HOUR_IST` (default 06:30 IST), not on a laptop cron; `scripts/backup.sh` covers DB backups.
+6. **FPI-003 hosting:** the daily sequence (backfill → `daily_job.py` → retention → data-health) runs inside the compose `scheduler` service (same image as the API) at `FPI_RUN_HOUR_IST` (default 22:00 IST), not on a laptop cron; `scripts/backup.sh` covers DB backups.
 
 ## 4. Non-functional
 

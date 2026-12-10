@@ -77,8 +77,10 @@ services:
 
   # Enabled 2026-11-25 (forecast-overhaul): the scheduler runs INSIDE compose so
   # the daily job no longer depends on the laptop being on or a host cron.
-  # It runs scripts/run_daily.sh at FPI_RUN_HOUR_IST (default 06:30 IST) and
+  # It runs scripts/run_daily.sh at FPI_RUN_HOUR_IST (default 22:00 IST) and
   # catches up missed days on start (daily_collect.sh fetches since MAX(arrival_date)).
+  # 22:00, not 06:30: data.gov.in replaces its snapshot at ~08:30 IST and only
+  # holds the current day, so the job must run after the day's arrivals land.
   # Disable with FPI_SCHEDULER=0. Logs go to the scheduler-logs volume, not /tmp.
   scheduler:
     build: ./services/forecast
@@ -91,7 +93,7 @@ services:
       INGEST_STATES: ${INGEST_STATES:-ALL}
       FPI_PYTHON: python
       FPI_SKIP_PODMAN: "1"
-      FPI_RUN_HOUR_IST: ${FPI_RUN_HOUR_IST:-6:30}
+      FPI_RUN_HOUR_IST: ${FPI_RUN_HOUR_IST:-22:00}
       AMIC_S3_ENDPOINT: http://minio:9000
       AMIC_S3_BUCKET: amic-bulletins
       AMIC_S3_ACCESS_KEY: cropfresh

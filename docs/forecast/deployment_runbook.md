@@ -25,7 +25,7 @@ podman compose -f docker-compose.yml ps
 
 All services restart automatically (`restart: unless-stopped`) and come back
 after a reboot. The scheduler runs the daily job at `FPI_RUN_HOUR_IST`
-(06:30 IST default) inside the container — no laptop cron involved.
+(22:00 IST default) inside the container — no laptop cron involved.
 
 ## Check health
 

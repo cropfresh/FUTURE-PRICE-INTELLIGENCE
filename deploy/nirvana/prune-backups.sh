@@ -49,6 +49,7 @@ pick_buckets() {
         n=$((n + 1))
         [ "$n" -ge "$max" ] && break
     done
+    return 0
 }
 
 pick_buckets week 4

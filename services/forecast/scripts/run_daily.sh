@@ -6,6 +6,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Direct/manual runs get the same secrets as compose/cron; the container image
+# has no repo-root .env, so this is a guarded no-op there.
+if [ -f ../../.env ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ../../.env
+  set +a
+fi
+
 export DATABASE_URL="${DATABASE_URL:-postgresql://cropfresh:cropfresh-dev-only@127.0.0.1:5433/market_intel}"
 # Log next to the project by default — /tmp is wiped on reboot (FPI-003).
 LOG_DIR="${FPI_LOG_DIR:-$PWD/logs}"
@@ -41,13 +50,19 @@ step() { LAST_STEP=$1; "$@"; }
   if [ "${FPI_SKIP_PODMAN:-0}" != "1" ] && command -v podman >/dev/null 2>&1; then
     podman compose -f ../../docker-compose.yml up -d db redis
   fi
-  # catch up the feed from offset 0; upsert is idempotent, checkpoint not needed
+  # Walk the feed from offset 0 every day: new rows are prepended, so resuming
+  # at the previous end would skip them. The upsert is idempotent.
+  rm -f "$LOG_DIR/fpi_backfill_offset.txt"
   FPI_FORCE_LOCAL_PG=0 FPI_CHECKPOINT="$LOG_DIR/fpi_backfill_offset.txt" \
     step "$PYTHON_BIN" scripts/backfill.py
   step "$PYTHON_BIN" scripts/daily_job.py "$@"
+  # score past targets missed by a gap/restore (idempotent)
+  step "$PYTHON_BIN" scripts/backfill_evaluations.py --days 90 || true
   # archive forecast rows past the keep-window (soft-delete; no-op when fresh)
   step "$PYTHON_BIN" scripts/retention.py
   # coverage check: gap/stale/mandi-spelling problems land in job_alerts
   step "$PYTHON_BIN" scripts/data_health.py || true
+  # accuracy: MAPE/MAE per commodity from evaluated forecasts (no-op early)
+  step "$PYTHON_BIN" scripts/accuracy_report.py --days 30 || true
   echo "=== $(date -Is) done ==="
 } >>"$LOG" 2>&1

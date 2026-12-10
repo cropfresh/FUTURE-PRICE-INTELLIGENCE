@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""In-container scheduler: runs the daily job at 06:30 IST every day.
+"""In-container scheduler: runs the daily job at 22:00 IST every day.
 
 FPI-003: the job used to live in a laptop cron; now it ships inside the API
 image and runs as a compose service (docker-compose.yml → `scheduler`).
-Configure with FPI_RUN_HOUR_IST (default "6:30"). FPI_SCHEDULER=0 or
-FPI_SCHEDULER_OFF=1 keeps the process idle (for one-shot debugging).
+Configure with FPI_RUN_HOUR_IST (default "22:00"). The evening slot matters:
+data.gov.in replaces its snapshot at ~08:30 IST and only holds the current
+day, so the run must happen after the day's arrivals are published.
+FPI_SCHEDULER=0 or FPI_SCHEDULER_OFF=1 keeps the process idle (for one-shot
+debugging).
 """
 import datetime as dt
 import logging
@@ -34,7 +37,7 @@ def main() -> None:
         log.info("scheduler disabled by env; idling")
         while True:
             time.sleep(3600)
-    hour_min = os.environ.get("FPI_RUN_HOUR_IST", "6:30")
+    hour_min = os.environ.get("FPI_RUN_HOUR_IST", "22:00")
     while True:
         hb = os.path.join(os.environ.get("FPI_LOG_DIR", "/app/logs"), "scheduler_heartbeat")
         try:

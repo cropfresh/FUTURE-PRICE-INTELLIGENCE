@@ -6,7 +6,7 @@
 **Date:** 2026-11-19
 **STATUS:** APPROVED - implemented (see 05-TICKET-FPI-001.md, STATUS: IN PROGRESS; 2026-11-25 FPI-003: Silo replaces the unobtainable MinIO image, scheduler runs in the API image)
 **LAST UPDATED:** 2026-11-25
-**STATUS EVIDENCE:** 2026-11-25 — `docker-compose.yml` uses `docker.io/pgsty/silo` (drop-in fork; same `server /data` command, `MINIO_ROOT_*` env, S3 API) because `minio/minio` was removed from Docker Hub in Sep 2026 and `quay.io/minio/minio` requires auth; the compose `scheduler` service runs `scripts/scheduler.py` from the API image at `FPI_RUN_HOUR_IST` (06:30 IST default).
+**STATUS EVIDENCE:** 2026-12-10 — `docker-compose.yml` uses `docker.io/pgsty/silo` (drop-in fork; same `server /data` command, `MINIO_ROOT_*` env, S3 API) because `minio/minio` was removed from Docker Hub in Sep 2026 and `quay.io/minio/minio` requires auth; the compose `scheduler` service runs `scripts/scheduler.py` from the API image at `FPI_RUN_HOUR_IST` (22:00 IST default; moved from 06:30 on 2026-12-10 because data.gov.in replaces its snapshot at ~08:30 IST and only exposes the current day).
 
 ---
 
@@ -19,7 +19,7 @@
 | Database | PostgreSQL + TimescaleDB | Price series is time-series: `(commodity, mandi, date)` hypertable, daily dedup on sync; cheap downsampled rollups for trends |
 | Cache | Redis | **Planned, not implemented.** Hot caches: latest prices, published forecasts |
 | Object storage | S3-compatible (MinIO locally, S3 in prod) | AMIC PDF bulletins (manual/periodic ingestion — no API exists). **2026-11-25:** the `minio/minio` image is no longer on Docker Hub (Sep 2026) and `quay.io/minio/minio` requires auth; compose uses the maintained drop-in fork `docker.io/pgsty/silo` (same `server /data` command, `MINIO_ROOT_*` env, S3 API, on-disk format). |
-| Orchestration | Prefect (or plain cron early on) | Daily jobs: data.gov.in fetch → upsert → refresh forecasts → evaluate forecast error; separate EOD job for NCDEX bhavcopy. Airflow is overkill for one module. **2026-11-25 (FPI-003):** the daily job now runs inside the API image as the compose `scheduler` service (`scripts/scheduler.py`, 06:30 IST, `FPI_RUN_HOUR_IST`); host cron is the fallback for non-container dev. |
+| Orchestration | Prefect (or plain cron early on) | Daily jobs: data.gov.in fetch → upsert → refresh forecasts → evaluate forecast error; separate EOD job for NCDEX bhavcopy. Airflow is overkill for one module. **2026-11-25 (FPI-003):** the daily job now runs inside the API image as the compose `scheduler` service (`scripts/scheduler.py`, `FPI_RUN_HOUR_IST`); host cron is the fallback for non-container dev. **2026-12-10:** default moved 06:30 → 22:00 IST — the feed resets at ~08:30 IST and only carries the current day, so a morning run loses the previous day's late arrivals. |
 | Model tracking | MLflow (light usage) | **Planned, not implemented.** Log MAE/MAPE per model per commodity so "forecast confidence / historical accuracy" in `CommodityPriceForecast` is measured, not invented |
 | Dashboard | Next.js + Recharts | Forecast vs actual lines, confidence bands, "as reported on <arrival_date>" staleness labels, NCDEX futures strip. Must render on low-end phones for farmer-facing views |
 | Testing | pytest (backend), Playwright (dashboard e2e) | Standard tooling for both units |

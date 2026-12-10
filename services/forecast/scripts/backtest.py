@@ -128,24 +128,10 @@ def backtest_series(dates, prices, folds):
 
 
 def run(commodity: str | None, top: int, folds: int, recent_days: int | None = None) -> dict:
+    from app.forecasting.selection import top_pairs as select_pairs
     with connect() as conn, conn.cursor() as cur:
-        recent = ("AND arrival_date >= current_date - interval '%s days'"
-                  % int(recent_days)) if recent_days else ""
-        if commodity:
-            cur.execute(
-                f"""SELECT commodity, mandi, count(*) FROM mandi_prices
-                   WHERE commodity = %s AND modal_price IS NOT NULL {recent}
-                   GROUP BY 1, 2 ORDER BY 3 DESC LIMIT %s""",
-                (commodity, top),
-            )
-        else:
-            cur.execute(
-                f"""SELECT commodity, mandi, count(*) FROM mandi_prices
-                   WHERE modal_price IS NOT NULL {recent}
-                   GROUP BY 1, 2 ORDER BY 3 DESC LIMIT %s""",
-                (top,),
-            )
-        pairs = cur.fetchall()
+        pairs = select_pairs(cur, top, commodity=commodity,
+                             recent_days=recent_days)
         tested = no_history = gate_passing = 0
         from app.forecasting.series import load_daily_series
         for c, m, n_obs in pairs:

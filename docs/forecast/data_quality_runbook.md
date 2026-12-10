@@ -47,7 +47,7 @@ Lists every date from 2020-01-01 to today with zero rows, summarised by year.
 - **Mitigation:** gap is documented and flagged (data_quality/gap_report),
   the daily job catches up automatically, and forecasts over gap-affected
   series are labelled with `data_cutoff_date` so staleness is visible.
-- **Prevention:** the in-container scheduler (06:30 IST) now runs without
+- **Prevention:** the in-container scheduler (22:00 IST) now runs without
   depending on the laptop, and the daily job re-fetches the last 3 days.
 
 ## Duplicate business keys
