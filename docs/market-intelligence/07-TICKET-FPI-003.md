@@ -3,9 +3,10 @@
 **Project:** CropFresh Agritech Pvt Ltd
 **Module:** Market Intelligence — Future Price Intelligence
 **STATUS:** APPROVED - implemented (code + offline-verified tests; live-data re-run pending, see §5)
-**LAST UPDATED:** 2026-11-26
+**LAST UPDATED:** 2026-12-10
 **STATUS EVIDENCE:** 2026-11-25 — `cd services/forecast && .venv/bin/python -m unittest discover -s tests -t .` against a clean Postgres 18 on 127.0.0.1:5433: `Ran 48 tests` (30 pass, 18 pre-existing data-dependent failures that need the populated dev DB; all 5 new FPI-003 regression tests pass). `docker-compose.yml` + CI YAML parsed and structurally validated (`yaml.safe_load` + service/restart/depends_on/build assertions); `bash -n` clean on all touched shell scripts.
 **STATUS EVIDENCE:** 2026-11-26 — the temporary Postgres 18 test cluster referenced above is retired and removed. The permanent database is the compose db on the durable `pgdata/` cluster: `postgres://cropfresh@127.0.0.1:5433/market_intel` — all scripts, tests and docs must use it; never read from `/tmp`. Verified: `GET /admin/health` returns `db: ok` (4,255,201 mandi_prices rows).
+**STATUS EVIDENCE:** 2026-12-10 — the in-container scheduler default moved **06:30 → 22:00 IST** (`scheduler.py`, `docker-compose.yml`, `.env.example`, `deploy/nirvana/.env.cloud.example`) because data.gov.in replaces its snapshot at ~08:30 IST and only holds the current day; the dev-host wrapper also closes the cron lock fd before `pg_ctl start` so the postmaster cannot hold it. Verified: cold-start backup from cron started PG18 with 0 lock fds in the postmaster and wrote a 919 MB verified dump, then released the lock; fresh-schema suite `Ran 165 tests — OK`; CI runs `48467160798`/`48467473783` green; tag `v2026.12.10`.
 
 ---
 
