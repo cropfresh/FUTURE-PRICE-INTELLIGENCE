@@ -2,7 +2,7 @@
 
 **STATUS:** PROPOSED
 **LAST UPDATED:** 2026-12-05
-**STATUS EVIDENCE:** Docs-only runbook, not yet executed on Nirvana. 2026-12-05: the deployment source is now a tested tag — `v2026.12.05`, with CI runs `47482073365` and `47485129939` green (forecast 160 tests, dashboard build, Hadolint); §3.1 and Appendix A use it. Validated on 2026-11-30 with Docker Compose v5.8.1 (`docker compose ... config -q` → OK; only Caddy 80/443, API `127.0.0.1:8000`, and DB `127.0.0.1:5433` published, scheduler `FPI_LOG_DIR=/srv/logs`), Caddy v2.11.9 (`caddy validate` → Valid configuration), and `bash -n` on all four scripts. `prune-backups.sh` was tested on 53 synthetic dumps across 2026-08→11 → kept 10 (7 newest + weekly/monthly representatives), removed 43; an empty directory is a no-op. A local PG18.7 `pg_dump -Fc -Z gzip:6` → `pg_restore` round-trip was run on a scratch cluster (2 rows restored). 2026-12-05: a fresh 8,630,604-row dump was created (`fpi-live-20261205.dump`, 921 MB, SHA-256 `38e1ea10…`) and restored on PG18.7 in 5m55s with matching counts; the dump is **public-only** (no Phase 1 masters, no `features`/`backtests`, no TimescaleDB extension), so §7.4 was added and verified on the restored copy: `009`/`010`/`011` apply cleanly and `phase1_build.py --all` built 8,238,442 daily aggregates (the later `012_forecast_accuracy.sql` was applied and checked on the live and scratch clusters). The `timescale/timescaledb:2.32.1-pg18` tag was confirmed on Docker Hub; the live server is PostgreSQL 18.7 and the host's default `pg_dump` is 19.0, so the guide explicitly uses `/usr/lib/postgresql/18/bin/pg_dump` and matching restore clients. Nirvana pricing/instance/region/firewall facts and the VPC/firewall/VM API request shapes were checked at `nirvanalabs.io/pricing` and `docs.nirvanalabs.io` on 2026-11-30 / 2026-12-02. 2026-12-05 (step 10): `run_daily.sh` was run manually on the live 8.6M-row cluster (exit 0; +6,643 rows, latest arrival 2026-12-05); the serving-pair selector now ranks distinct arrival days with ≥37-day history (160 pairs, 95 gate-passing) and `012_forecast_accuracy.sql` adds the live MAPE/MAE views — §8.1–§8.4 document the backtest-first order and the accuracy queries. No VM was provisioned and no command was run against a Nirvana account.
+**STATUS EVIDENCE:** Docs-only runbook, not yet executed on Nirvana. 2026-12-10: the deployment source is `v2026.12.10` — CI run `48467160798` is green (165 forecast tests, dashboard build, Hadolint); §3.1 and Appendix A use it. The earlier `v2026.12.05` tag (runs `47482073365` and `47485129939`, 160 tests) remains valid for the 2026-12-05 dump. Validated on 2026-11-30 with Docker Compose v5.8.1 (`docker compose ... config -q` → OK; only Caddy 80/443, API `127.0.0.1:8000`, and DB `127.0.0.1:5433` published, scheduler `FPI_LOG_DIR=/srv/logs`), Caddy v2.11.9 (`caddy validate` → Valid configuration), and `bash -n` on all four scripts. `prune-backups.sh` was tested on 53 synthetic dumps across 2026-08→11 → kept 10 (7 newest + weekly/monthly representatives), removed 43; an empty directory is a no-op. A local PG18.7 `pg_dump -Fc -Z gzip:6` → `pg_restore` round-trip was run on a scratch cluster (2 rows restored). 2026-12-05: a fresh 8,630,604-row dump was created (`fpi-live-20261205.dump`, 921 MB, SHA-256 `38e1ea10…`) and restored on PG18.7 in 5m55s with matching counts; the dump is **public-only** (no Phase 1 masters, no `features`/`backtests`, no TimescaleDB extension), so §7.4 was added and verified on the restored copy: `009`/`010`/`011` apply cleanly and `phase1_build.py --all` built 8,238,442 daily aggregates (the later `012_forecast_accuracy.sql` was applied and checked on the live and scratch clusters). The `timescale/timescaledb:2.32.1-pg18` tag was confirmed on Docker Hub; the live server is PostgreSQL 18.7 and the host's default `pg_dump` is 19.0, so the guide explicitly uses `/usr/lib/postgresql/18/bin/pg_dump` and matching restore clients. Nirvana pricing/instance/region/firewall facts and the VPC/firewall/VM API request shapes were checked at `nirvanalabs.io/pricing` and `docs.nirvanalabs.io` on 2026-11-30 / 2026-12-02. 2026-12-05 (step 10): `run_daily.sh` was run manually on the live 8.6M-row cluster (exit 0; +6,643 rows, latest arrival 2026-12-05); the serving-pair selector now ranks distinct arrival days with ≥37-day history (160 pairs, 95 gate-passing) and `012_forecast_accuracy.sql` adds the live MAPE/MAE views — §8.1–§8.4 document the backtest-first order and the accuracy queries. No VM was provisioned and no command was run against a Nirvana account.
 
 This is the end-to-end guide for putting CropFresh FPI on one Nirvana Labs VM:
 provision, harden, restore the real database, start the six-service base stack
@@ -166,15 +166,15 @@ this repo are provider-agnostic; only the VM provisioning and DNS change.
 ### 3.1 Commit and push the exact code you will deploy
 
 The tree is committed and CI is green as of 2026-12-05 (runs `47482073365`
-and `47485129939`; the deployment tag is `v2026.12.05`). A cloud server must
+and `48467160798`; the deployment tag is `v2026.12.10`). A cloud server must
 still deploy a tested tag, never a dirty tree. On the development machine:
 
 ```bash
 cd "/home/shrikantha/Projects/Ai Model"
 git status --short          # must be empty
 git fetch --tags
-git tag -a v2026.12.05 -m "first cloud deploy"   # only if it does not exist
-git push origin v2026.12.05
+git tag -a v2026.12.10 -m "step 10: daily cron, verified backups, accuracy"   # only if it does not exist
+git push origin v2026.12.10
 ```
 
 If you make further changes, commit and push them, wait for `ci` to pass, then
@@ -503,7 +503,7 @@ sudo install -d -o ubuntu -g ubuntu /opt/cropfresh
 GIT_SSH_COMMAND="ssh -i ~/.ssh/github_deploy -o IdentitiesOnly=yes" \
   git clone git@github.com:cropfresh/FUTURE-PRICE-INTELLIGENCE.git /opt/cropfresh
 cd /opt/cropfresh
-git checkout v2026.12.05
+git checkout v2026.12.10
 
 sudo bash deploy/nirvana/bootstrap.sh
 ```
@@ -865,7 +865,7 @@ must not be presented as validated.
 ### 8.2 Run the daily job once
 
 This verifies ingestion, forecasting, retention, and data health end to end.
-Avoid starting it between 06:25 and 06:45 IST, when the scheduler may be running
+Avoid starting it between 21:55 and 22:20 IST, when the scheduler may be running
 its own job:
 
 ```bash
@@ -1256,7 +1256,7 @@ curl -X POST -H "X-Admin-Token: $ADMIN_API_TOKEN" \
 cd "/home/shrikantha/Projects/Ai Model"
 git status --short              # must be clean; commit + tag first (see §3.1)
 git push origin main
-git push origin v2026.12.05
+git push origin v2026.12.10
 set -a; . ./.env; set +a
 PG18_BIN=/usr/lib/postgresql/18/bin
 "$PG18_BIN/pg_dump" --version
@@ -1271,7 +1271,7 @@ rsync -avP --partial "$DUMP" ubuntu@<VM_IP>:/opt/cropfresh/backups/
 ssh ubuntu@<VM_PUBLIC_IP>
 sudo apt-get update && sudo apt-get install -y git
 # deploy key + clone as in §5, then:
-cd /opt/cropfresh && git checkout v2026.12.05
+cd /opt/cropfresh && git checkout v2026.12.10
 sudo bash deploy/nirvana/bootstrap.sh
 # log out/in, then:
 cd /opt/cropfresh
