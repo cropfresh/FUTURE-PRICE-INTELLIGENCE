@@ -1,0 +1,12 @@
+[Unit]
+Description=CropFresh FPI health check every 15 minutes
+Documentation=file:///opt/cropfresh/docs/forecast/cloud-deployment-nirvana.md
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Unit=fpi-health.service
+
+[Install]
+WantedBy=timers.target

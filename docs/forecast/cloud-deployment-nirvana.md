@@ -1,8 +1,53 @@
 # Cloud deployment — Nirvana Labs (single VM)
 
 **STATUS:** PROPOSED
-**LAST UPDATED:** 2026-12-05
+**LAST UPDATED:** 2026-12-12
 **STATUS EVIDENCE:** Docs-only runbook, not yet executed on Nirvana. 2026-12-10: the deployment source is `v2026.12.10` — CI run `48467160798` is green (165 forecast tests, dashboard build, Hadolint); §3.1 and Appendix A use it. The earlier `v2026.12.05` tag (runs `47482073365` and `47485129939`, 160 tests) remains valid for the 2026-12-05 dump. Validated on 2026-11-30 with Docker Compose v5.8.1 (`docker compose ... config -q` → OK; only Caddy 80/443, API `127.0.0.1:8000`, and DB `127.0.0.1:5433` published, scheduler `FPI_LOG_DIR=/srv/logs`), Caddy v2.11.9 (`caddy validate` → Valid configuration), and `bash -n` on all four scripts. `prune-backups.sh` was tested on 53 synthetic dumps across 2026-08→11 → kept 10 (7 newest + weekly/monthly representatives), removed 43; an empty directory is a no-op. A local PG18.7 `pg_dump -Fc -Z gzip:6` → `pg_restore` round-trip was run on a scratch cluster (2 rows restored). 2026-12-05: a fresh 8,630,604-row dump was created (`fpi-live-20261205.dump`, 921 MB, SHA-256 `38e1ea10…`) and restored on PG18.7 in 5m55s with matching counts; the dump is **public-only** (no Phase 1 masters, no `features`/`backtests`, no TimescaleDB extension), so §7.4 was added and verified on the restored copy: `009`/`010`/`011` apply cleanly and `phase1_build.py --all` built 8,238,442 daily aggregates (the later `012_forecast_accuracy.sql` was applied and checked on the live and scratch clusters). The `timescale/timescaledb:2.32.1-pg18` tag was confirmed on Docker Hub; the live server is PostgreSQL 18.7 and the host's default `pg_dump` is 19.0, so the guide explicitly uses `/usr/lib/postgresql/18/bin/pg_dump` and matching restore clients. Nirvana pricing/instance/region/firewall facts and the VPC/firewall/VM API request shapes were checked at `nirvanalabs.io/pricing` and `docs.nirvanalabs.io` on 2026-11-30 / 2026-12-02. 2026-12-05 (step 10): `run_daily.sh` was run manually on the live 8.6M-row cluster (exit 0; +6,643 rows, latest arrival 2026-12-05); the serving-pair selector now ranks distinct arrival days with ≥37-day history (160 pairs, 95 gate-passing) and `012_forecast_accuracy.sql` adds the live MAPE/MAE views — §8.1–§8.4 document the backtest-first order and the accuracy queries. No VM was provisioned and no command was run against a Nirvana account.
+
+## Revision 2026-12-12 — plain PostgreSQL 18 on the ABS volume (current design)
+
+The architecture below changed for the Nirvana deployment. Where this guide and
+the block underneath disagree, the block wins.
+
+| Decision | Now | Was |
+|---|---|---|
+| Database | PostgreSQL 18 on the **host**, plpgsql only, data dir `/mnt/abs/pgdata` | `timescale/timescaledb:2.32.1-pg18` container |
+| Postgres bind | loopback + private compose bridge `172.28.0.1` only | published `127.0.0.1:5433` |
+| Table of record | `market_intel.mandi_prices`, district-inclusive key | `public.mandi_prices` |
+| Compose services | api, scheduler, dashboard, caddy | + db, redis, minio |
+| Backup | host `pg_dump` on the ABS mount | containerised |
+
+Files for this design: `deploy/nirvana/provision.sh` (VPC, firewall, ABS volume,
+VM via the documented REST API), `pg18-abs.sh` (format/mount, install PG18,
+tune, create role/db, write `/opt/cropfresh/.env`), `restore-fpi.sh` (restore +
+dedupe + business-key index), `verify-db.sql` (fail-closed checks),
+`docker-compose.prod.yml`, `up.sh`.
+
+Verified on 2026-12-12 against a scratch plain-PG18.7 cluster (`initdb`, no
+TimescaleDB): a `market_intel` dump restored **28,241,707 rows**, 2020-01-01 →
+2026-12-10, extensions `plpgsql` only, zero `ZZTest*` rows, and every
+`arrivals_tonnes` value left NULL (28,241,707/28,241,707) rather than backfilled.
+
+**Two findings that change the runbook:**
+
+1. A `market_intel`-only dump is **not restorable**. `market_intel.mandi_prices`
+   carries a normalizer trigger calling `public.fpi_canonical_state()`, so the
+   dump must be database-wide (`pg_dump -Fc -d market_intel`, both schemas).
+   `restore-fpi.sh` does exactly that.
+2. The source table has **no uniqueness on the business key** and holds
+   **9 duplicate groups**. `restore-fpi.sh` removes the duplicate rows, then
+   creates `ux_mandi_prices_business_key` over
+   `(state_name, district_name, market_name, arrival_date, commodity_name,
+   variety, grade) NULLS NOT DISTINCT`. A probe index on the un-deduplicated
+   copy fails on a real duplicate (e.g. Kerala/Kozhikode/Mukkom Market/2026-11-25),
+   so the order matters: dedupe first, index second.
+
+**Still not done:** nothing was provisioned. The `nirvana` CLI is not installed
+on this machine and no `NIRVANA_LABS_API_KEY` / `NIRVANA_PROJECT_ID` is set, so
+`provision.sh` has never been executed against the API. Run `nirvana --help` on
+a machine that has the CLI before using the script.
+
+---
 
 This is the end-to-end guide for putting CropFresh FPI on one Nirvana Labs VM:
 provision, harden, restore the real database, start the six-service base stack

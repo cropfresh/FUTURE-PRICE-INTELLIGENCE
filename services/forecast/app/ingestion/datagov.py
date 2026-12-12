@@ -11,25 +11,35 @@ Notes from live testing (2026-11-19):
 
 import datetime as dt
 import logging
-import re
 import time
 
 import httpx
 import psycopg
 
 from app import config
+from app.phase1.normalize import (
+    canonical_commodity as _canonical_commodity,
+    canonical_state,
+)
 
 log = logging.getLogger(__name__)
+
+# Commodity alias map (normalize_name -> canonical display name) loaded from the
+# alias layer at job start; empty means the built-in spacing rule alone applies.
+_COMMODITY_ALIASES: dict[str, str] = {}
+
+
+def set_commodity_aliases(aliases: dict[str, str] | None) -> None:
+    _COMMODITY_ALIASES.clear()
+    _COMMODITY_ALIASES.update(aliases or {})
 
 # The feed spells the same commodity both ways ("Paddy (Common)" in the
 # archive, "Paddy(Common)" on some days), which would split history. Canonical
 # form: single spaces between words, one space before '(', none before ')'.
+# Mirrors public.fpi_canonical_commodity; the alias override map is loaded once
+# by the ingest job through app.phase1.normalize.load_alias_maps.
 def canonical_commodity(name: str) -> str:
-    s = re.sub(r"\s+", " ", name.strip())
-    s = re.sub(r"\s*\(", " (", s)   # exactly one space before the paren
-    s = re.sub(r"\(\s+", "(", s)    # none after it
-    s = re.sub(r"\s+\)", ")", s)    # none before the closer
-    return s.strip()
+    return _canonical_commodity(name, _COMMODITY_ALIASES)
 
 UPsert = """
 INSERT INTO public.mandi_prices
@@ -66,7 +76,7 @@ def normalize(rec: dict) -> dict | None:
         row = {
             "commodity": canonical_commodity(rec["commodity"]),
             "mandi": rec["market"].strip(),
-            "state": rec["state"].strip(),
+            "state": canonical_state(rec["state"].strip()),
             "district": rec["district"].strip(),
             "variety": (rec.get("variety") or "").strip() or None,
             "grade": (rec.get("grade") or "").strip() or None,

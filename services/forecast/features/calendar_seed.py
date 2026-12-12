@@ -23,27 +23,38 @@ from . import spec
 # scripts/sql/001_create_market_intel_schema.sql crop_seasons (sowing
 # windows Kharif Jun-Sep / Rabi Oct-Feb etc.) with harvest months derived
 # as sowing + ~3 months and marketing as harvest (+ storage carry for
-# onion/potato). Seed data for feature engineering only — advisory per
-# AGENTS.md rule 1; verify per district before any user-facing display.
+# onion/potato). peak_months is the peak ARRIVAL/supply window: the harvest
+# window trimmed where storage or marketing carry supply beyond it. Seed
+# data for feature engineering only — advisory per AGENTS.md rule 1; verify
+# per district before any user-facing display.
 CROP_CALENDAR_SEED = [
-    # (commodity, state, season, sowing, harvest, marketing, notes)
+    # (commodity, state, season, sowing, harvest, marketing, peak, notes)
     ("Tomato", None, "Kharif", [6, 7, 8, 9], [9, 10, 11, 12], [9, 10, 11, 12, 1],
+     [9, 10, 11, 12],
      "Ported from legacy crop_seasons (Kharif sowing Jun-Sep); harvest ~3 months after sowing."),
     ("Tomato", None, "Rabi", [10, 11, 12, 1, 2], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6],
+     [1, 2, 3],
      "Ported from legacy crop_seasons (Rabi sowing Oct-Feb); harvest ~3 months after sowing."),
     ("Tomato", "Karnataka", "Kharif", [7, 8, 9], [10, 11, 12], [10, 11, 12, 1],
+     [10, 11, 12],
      "State-aware extension: KA transplant Jul-Sep, harvest Oct-Dec."),
     ("Tomato", "Karnataka", "Rabi", [10, 11, 12, 1], [1, 2, 3, 4], [1, 2, 3, 4, 5],
+     [1, 2],
      "State-aware extension: KA Rabi crop."),
     ("Ragi (Finger Millet)", None, "Kharif", [5, 6, 7], [9, 10, 11], [9, 10, 11, 12],
+     [9, 10, 11],
      "National default: ragi sown with monsoon onset, harvested Sep-Nov."),
     ("Ragi (Finger Millet)", "Karnataka", "Kharif", [7, 8], [11, 12], [11, 12, 1],
+     [11, 12],
      "State-aware extension: KA ragi sown Jul-Aug, harvested Nov-Dec."),
     ("Onion", None, "Kharif", [6, 7, 8, 9], [11, 12], [11, 12, 1, 2],
+     [11, 12],
      "Ported from legacy crop_seasons; late-Kharif onion harvested Nov-Dec."),
     ("Onion", None, "Rabi", [10, 11, 12, 1], [3, 4, 5], [3, 4, 5, 6, 7],
+     [3, 4, 5],
      "Ported from legacy crop_seasons; Rabi onion harvested Mar-Apr, storage carries marketing."),
     ("Potato", None, "Rabi", [10, 11, 12], [12, 1, 2, 3], [12, 1, 2, 3, 4, 5, 6, 7, 8],
+     [12, 1, 2, 3],
      "Ported from legacy crop_seasons; cold-storage release extends marketing into summer."),
 ]
 
@@ -162,7 +173,7 @@ def _state_id(conn, state_name):
 def seed_crop_calendar(conn) -> dict:
     rows = 0
     skipped = []
-    for commodity, state, season, sowing, harvest, marketing, notes in CROP_CALENDAR_SEED:
+    for commodity, state, season, sowing, harvest, marketing, peak, notes in CROP_CALENDAR_SEED:
         # resolve through the Phase 1 masters with the SAME fpi_norm Phase 1
         # used to build commodity_norm (e.g. 'Ragi (Finger Millet)' ->
         # 'ragi(finger millet)')
@@ -183,14 +194,15 @@ def seed_crop_calendar(conn) -> dict:
         conn.execute(
             """INSERT INTO features.crop_calendar
                  (commodity_id, state_id, season, sowing_months, harvest_months,
-                  marketing_months, notes, updated_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, now())
+                  marketing_months, peak_months, notes, updated_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now())
                ON CONFLICT (commodity_id, state_id, season) DO UPDATE
                  SET sowing_months = EXCLUDED.sowing_months,
                      harvest_months = EXCLUDED.harvest_months,
                      marketing_months = EXCLUDED.marketing_months,
+                     peak_months = EXCLUDED.peak_months,
                      notes = EXCLUDED.notes, updated_at = now()""",
-            (cid[0], sid, season, sowing, harvest, marketing, notes),
+            (cid[0], sid, season, sowing, harvest, marketing, peak, notes),
         )
         rows += 1
     return {"crop_rows": rows, "crop_skipped": skipped}

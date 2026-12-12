@@ -200,22 +200,41 @@ Daily snapshot of the ranked best-price recommendation, scored next day for hit-
 
 Unique on `(commodity, as_of, mandi)`; indexed on `(commodity, as_of)`.
 
-### 1.11 `features` schema (Phase 2 feature store)
+### 1.11 `features` schema (Phase 3 feature store, v3)
 
-Leakage-safe modelling features, built by `services/forecast/features/` (v2 DDL `db/init/010_phase2_feature_pipeline.sql`; the v1 tables from `db/init/008_feature_store.sql` are superseded and dropped by 010's guarded migration on databases that still have them). Contract: a feature row for `price_date = T` reads only source rows with `arrival_date <= T - 1` (`AS_OF_LAG = 1` in `features/spec.py`); trailing windows only; rows generated only on observed price dates.
+Leakage-safe modelling features, built by `services/forecast/features/` (base DDL `db/init/010_phase2_feature_pipeline.sql`; v3 signals and run provenance added by `db/migrations/014_phase3_feature_signals.up.sql`, applied idempotently by `build.ensure_schema`; the v1 tables from `db/init/008_feature_store.sql` are superseded and dropped by 010's guarded migration on databases that still have them). Contract: a feature row for `price_date = T` reads only source rows with `arrival_date <= T - 1` (`AS_OF_LAG = 1` in `features/spec.py`); trailing windows only; rows generated only on observed price dates.
 
 | Table | Grain | Notes |
 |---|---|---|
-| `features.dim_commodity` / `dim_state` / `dim_district` / `dim_mandi` | one row per concept | seeded from `mandi_geo` UNION the price feed; lat/lon only from `mandi_geo` (NULL when never geocoded) |
-| `features.commodity_alias` / `state_alias` | raw feed string → id | every raw string must be covered or the build fails loudly |
-| `features.crop_calendar` | commodity × state (NULL = national) | month arrays; published in advance |
+| `features.crop_calendar` | commodity × state (NULL = national) | sowing / harvest / marketing / **peak** month arrays; published in advance, so calendar features cannot leak |
 | `features.festival_calendar` | date × festival × scope | national + state-specific, 2020–2027 |
 | `features.mandi_neighbours` | mandi × neighbour | k=5 nearest within 150 km, geometry-derived |
-| `features.price_features` | commodity+state+district+mandi+`price_date` (hypertable) | 84 feature columns: price history (lags, trailing rolls, obs counts), state-pooled rolls, seasonality (calendar, Fourier, crop flags, festivals), dormant arrivals/weather, neighbour pools, market structure |
-| `features.feature_metadata` | one row per feature | written from `features/spec.py`; null policy + latest allowed input |
-| `features.feature_runs` | one row per build | params, rows written, duplicates skipped |
+| `features.price_features` | commodity+state+district+mandi+`price_date` (hypertable) | 109 feature columns: price history (lags 1/2/3/7/14/21/30/90/365d, trailing mean/median/std/min/max/obs counts, pct-changes 1–30d, momentum, observation density), state-pooled rolls + returns, seasonality (calendar, annual + semi-annual Fourier, day-of-week dummies, sowing/harvest/marketing/peak flags, festival distance and 7-day lead/lag), dormant arrivals/weather, neighbour pools, market structure |
+| `features.feature_metadata` | one row per feature | written from `features/spec.py`; null policy + latest allowed input; `last_run_id` stamps the build that wrote it |
+| `features.feature_runs` | one row per build | scope `params`, `feature_version`, `date_start`/`date_end`, `rows_written`, `duplicates_skipped`, `chunk_count`, and the per-column `missingness` summary (`jsonb`) |
 
 Duplicates (same commodity+mandi+date) are resolved at read time — latest `ingested_at`, then max `modal_price` — and counted in `features.feature_runs.duplicates_skipped`; the base table is never modified.
+
+### 1.12 Phase 2 name canonicalization, hygiene and gap ledger (`db/migrations/017_*`)
+
+Canonical names are enforced on write and auditable afterwards: one spelling per commodity and per state, price outliers flagged (never deleted), arrivals never stored as 0, and calendar holes classified by the ingestion evidence that covers them.
+
+| Table | Grain | Notes |
+|---|---|---|
+| `public.state_alias` | raw state string | `state_name` canonical + `match_rule` (`exact`/`normalized`/`manual`/`test_data`/`unmapped`); `unmapped` is a data-quality failure, `test_data` keeps known junk values out of the real states |
+| `public.commodity_alias` (extended) | raw commodity string | + `norm_key` (indexed) and `match_rule`; `commodity_master.canonical_name` is generated from `commodity_name` |
+| `public.location_alias` | state × district/market spelling | documents the spelling variants and their canonical form; **not** applied on write (Phase 1 keeps same-name mandis in different districts distinct) |
+| `public.mandi_geo_link` | state × district × market | `matched` + `match_method` (`exact`/`normalized`/`unmatched_geo_state`/`unmatched_geo_mandi`) + lat/lon; every triple has a row, so an unmatched mandi is queried, not inferred |
+| `market_intel.price_quarantine` | one row per (price row, reason) | reasons: `non_positive_price`, `min_gt_max`, `modal_outside_range`, `price_spike` (robust z > 6 against the series median/MAD) |
+| `market_intel.v_mandi_prices_clean` | view | `modal_price > 0`, `min <= max`, spike-flagged rows excluded; the read surface for features |
+| `market_intel.arrival_availability` | series (commodity × state × district × market) | `observed_days`, `arrivals_days`, `arrivals_coverage_pct`, `has_arrivals` |
+| `market_intel.calendar_gaps` | series × contiguous missing range | `gap_class` = `upstream_gap` (the pipeline asked; the source had nothing) or `ingest_gap` (no ingestion record covers the day), plus `evidence` and `feed_days_covered` |
+| `market_intel.v_feed_coverage` | day | days covered by a successful run (`daily_import_log`, `daily_import_state`) or a completed year backfill (`backfill_*_state`); the classifier for the gap ledger |
+| `market_intel.name_rewrite_log` | rewritten row × column | pre-image of every 017 rewrite; `017_*.down.sql` restores from it |
+| `market_intel.name_quarantine` | unseen (kind, raw name) | the write trigger registers variants it cannot map instead of renaming them silently |
+| `market_intel.hygiene_runs` | one row per build | step, status, counts (lineage for `scripts/phase2_build.py`) |
+
+Write path: `market_intel.trg_fpi_normalize_prices` (BEFORE INSERT OR UPDATE on `market_intel.mandi_prices`) maps `commodity_name`/`state_name` through `public.fpi_canonical_commodity`/`fpi_canonical_state`, turns `arrivals_tonnes` 0 into NULL, and registers unseen spellings. A CHECK constraint (`ck_mandi_prices_arrivals_positive`) keeps `arrivals_tonnes` NULL or positive. `scripts/daily_collect.py` and `app/ingestion/datagov.py` apply the same rules in Python (`app/phase1/normalize.py`), loading the alias map once per run.
 
 ## 2. Redis keys
 

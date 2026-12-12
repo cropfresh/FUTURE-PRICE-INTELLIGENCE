@@ -47,6 +47,12 @@ sys.path.insert(0, str(ROOT / "services" / "forecast"))
 
 import psycopg  # noqa: E402
 
+from app.phase1.normalize import (  # noqa: E402
+    canonical_commodity,
+    canonical_state,
+    load_alias_maps,
+)
+
 LOG_FILE = ROOT / "logs" / "daily_collect.log"
 
 # data.gov.in resource 9ef84268 (Agmarknet daily mandi prices).
@@ -81,6 +87,17 @@ def canonical(text: str):
     """Trim + collapse whitespace, keep '' (the table stores '', never NULL,
     in key columns so ON CONFLICT always matches)."""
     return " ".join(str(text or "").split())
+
+
+# normalize_name -> canonical display name; filled once per run from the alias
+# layer (public.commodity_alias + public.commodity_master) before any phase
+# writes, so ingestion and the write-time trigger agree on one spelling.
+COMMODITY_ALIASES: dict[str, str] = {}
+
+
+def commodity_name(text):
+    """Canonical commodity spelling, alias layer first, spacing rule second."""
+    return canonical_commodity(text, COMMODITY_ALIASES)
 
 
 def to_price(value):
@@ -239,7 +256,7 @@ def feed_rows_in_window(api_key, states, date_from, date_to):
         for record in records:
             arrival = parse_date(record.get("arrival_date"))
             if arrival and date_from <= arrival <= date_to:
-                if not states or record.get("state") in states:
+                if not states or canonical_state(record.get("state")) in states:
                     yield record, arrival
         offset += len(records)
         if not records or offset >= total:
@@ -253,10 +270,10 @@ def run_feed_phase(conn, api_key, states, date_from, date_to):
     with conn.cursor() as cur:
         for record, arrival in feed_rows_in_window(api_key, states, date_from, date_to):
             row = (
-                canonical(record.get("state")),
+                canonical_state(record.get("state")),
                 canonical(record.get("district")),
                 canonical(record.get("market")),
-                canonical(record.get("commodity")),
+                commodity_name(record.get("commodity")),
                 canonical(record.get("variety")),
                 canonical(record.get("grade")),
                 arrival,
@@ -317,8 +334,6 @@ def run_parquet_phase(conn, date_from, date_to):
     """Catch-up: insert missing older days from the HF yearly parquets."""
     import pyarrow.parquet as pq
 
-    from app.ingestion.datagov import canonical_commodity
-
     total_inserted = 0
     years = sorted({d.year for d in
                     (date_from + dt.timedelta(n) for n in
@@ -359,10 +374,10 @@ def run_parquet_phase(conn, date_from, date_to):
             if not arrival or not (date_from <= arrival <= date_to):
                 continue
             cur.execute(PARQUET_INSERT, (
-                canonical(cols["State"][i]),
+                canonical_state(cols["State"][i]),
                 canonical(cols["District"][i]),
                 canonical(cols["Market"][i]),
-                canonical_commodity(cols["Commodity"][i]),
+                commodity_name(cols["Commodity"][i]),
                 canonical(cols["Variety"][i]),
                 canonical(cols["Grade"][i]),
                 arrival,
@@ -505,6 +520,12 @@ def main() -> int:
         log.error("DATABASE_URL points at port 5432 (the wrong cluster); fix .env")
         return 2
     conn = psycopg.connect(database_url, autocommit=False)
+
+    # Map incoming spellings against the live alias layer so rows land canonical
+    # even before the write-time trigger sees them (empty map pre-017).
+    _, commodity_aliases = load_alias_maps(conn)
+    COMMODITY_ALIASES.update(commodity_aliases)
+    log.info("alias layer: %d commodity aliases loaded", len(COMMODITY_ALIASES))
 
     today = dt.date.today()
     with conn.cursor() as cur:

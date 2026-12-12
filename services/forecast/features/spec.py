@@ -30,26 +30,34 @@ Consequences encoded below:
   all yet: NULL columns and flags (NULL = unknown, never known-clear).
 """
 
-FEATURE_VERSION = "v2"
+FEATURE_VERSION = "v3"
 
 # A feature row at price_date = T may read source rows with
 # arrival_date <= T - AS_OF_LAG. 1 = features never see the label's own day.
 AS_OF_LAG = 1
 
 # Exact-date price lags (days back from T, read at arrival_date = T - k).
-LAG_DAYS = (1, 3, 7, 14, 30, 90, 365)
+LAG_DAYS = (1, 2, 3, 7, 14, 21, 30, 90, 365)
 
-# Trailing rolling windows -> minimum observed rows for mean/min/max.
+# Trailing rolling windows -> minimum observed rows for mean/median/min/max.
 # std additionally needs >= 2 observed rows (sample stddev is NULL otherwise).
 ROLL_WINDOWS = {7: 3, 14: 5, 30: 10, 90: 30, 365: 60}
 STD_WINDOWS = (7, 30, 90)
+ROLL_MEDIAN_WINDOWS = (7, 14, 30)
 
 # State-pooled rolling windows (over all mandis of the commodity+state).
 STATE_ROLL_WINDOWS = {7: 3, 30: 10}
+# Baseline frame for the state return: window -> (from, to, min observations),
+# i.e. [T-from, T-to] trailing, immediately before the matching roll window.
+STATE_BASE_WINDOWS = {
+    7: {"lag_from": 14, "lag_to": 8, "min_periods": 3},
+    30: {"lag_from": 60, "lag_to": 31, "min_periods": 10},
+}
 
 # Festival features.
 FESTIVAL_LOOKAHEAD_DAYS = 30   # days_to_next_festival NULL when none within
 FESTIVAL_FLAG_DAYS = 3         # +/- window for the boolean festival flags
+FESTIVAL_EDGE_DAYS = 7         # explicit lead (T..T+7) / lag (T-7..T) window
 
 # Mandi neighbour graph.
 NEIGHBOUR_K = 5
@@ -100,6 +108,13 @@ def _price_history():
             f"roll_mean_{w}d", "price_history", "numeric",
             f"Mean modal_price over {rng}.", "T-1", _NULL_POLICY_MINP, rng,
         ))
+    for w in ROLL_MEDIAN_WINDOWS:
+        rng = f"[T-{w}d, T-1] trailing over observed rows"
+        specs.append(_g(
+            f"roll_median_{w}d", "price_history", "numeric",
+            f"Median modal_price over {rng}; robust to single-day spikes.",
+            "T-1", _NULL_POLICY_MINP, rng,
+        ))
     for w in STD_WINDOWS:
         rng = f"[T-{w}d, T-1] trailing over observed rows"
         specs.append(_g(
@@ -126,11 +141,22 @@ def _price_history():
            "T-2"),
         _g("price_change_pct_7d", "price_history", "numeric",
            "(price_lag_1d - price_lag_7d) / price_lag_7d.", "T-7"),
+        _g("price_change_pct_14d", "price_history", "numeric",
+           "(price_lag_1d - price_lag_14d) / price_lag_14d.", "T-14"),
+        _g("price_change_pct_30d", "price_history", "numeric",
+           "(price_lag_1d - price_lag_30d) / price_lag_30d.", "T-30"),
         _g("momentum_7_30", "price_history", "numeric",
            "(roll_mean_7d - roll_mean_30d) / roll_mean_30d: short window vs long window.",
            "T-1"),
+        _g("momentum_14_30", "price_history", "numeric",
+           "(roll_mean_14d - roll_mean_30d) / roll_mean_30d: matches the 14-day "
+           "forecast horizon.", "T-1"),
         _g("momentum_30_90", "price_history", "numeric",
            "(roll_mean_30d - roll_mean_90d) / roll_mean_90d.", "T-1"),
+        _g("obs_density_30d", "price_history", "numeric",
+           "obs_count_30d / 30: share of the trailing 30 days that actually reported; "
+           "the primary sparse-series signal (e.g. Ragi).", "T-1",
+           "always computed", "[T-30d, T-1] trailing over observed rows"),
         _g("volatility_cv_7d", "price_history", "numeric",
            "roll_std_7d / roll_mean_7d: coefficient of variation over 7 days.", "T-1"),
         _g("volatility_cv_30d", "price_history", "numeric",
@@ -152,12 +178,25 @@ def _state_pooled():
             "minimum unit when a mandi is sparse.", "T-1", _NULL_POLICY_MINP, rng,
         ))
     rng7 = "[T-7d, T-1] over all mandis of commodity+state"
+    rng30 = "[T-30d, T-1] over all mandis of commodity+state"
     specs += [
         _g("state_obs_count_7d", "state_pooled", "integer",
            f"Observed rows in {rng7}.", "T-1", "always computed", rng7),
         _g("state_mandis_reporting_7d", "state_pooled", "integer",
            f"Distinct mandis reporting in {rng7}.", "T-1", "always computed", rng7),
+        _g("state_obs_count_30d", "state_pooled", "integer",
+           f"Observed rows in {rng30}; the state-level density signal.", "T-1",
+           "always computed", rng30),
     ]
+    for w, b in STATE_BASE_WINDOWS.items():
+        rng = f"[T-{w}d, T-1] vs [T-{b['lag_from']}d, T-{b['lag_to']}d]"
+        specs.append(_g(
+            f"state_ret_{w}d", "state_pooled", "numeric",
+            f"(pooled state mean over [T-{w}d, T-1] - pooled state mean over "
+            f"[T-{b['lag_from']}d, T-{b['lag_to']}d]) / the latter: the state-level "
+            "return, available even when this mandi did not report.",
+            "T-1", _NULL_POLICY_MINP, rng,
+        ))
     return specs
 
 
@@ -165,6 +204,20 @@ def _seasonality():
     return [
         _g("dow", "seasonality", "smallint",
            "Day of week of T (PostgreSQL EXTRACT(dow), 0=Sunday).", _T, "always computed"),
+        _g("dow_mon", "seasonality", "boolean",
+           "TRUE when T is a Monday (day-of-week dummy; Sunday is the baseline).", _T, "always computed"),
+        _g("dow_tue", "seasonality", "boolean",
+           "TRUE when T is a Tuesday.", _T, "always computed"),
+        _g("dow_wed", "seasonality", "boolean",
+           "TRUE when T is a Wednesday.", _T, "always computed"),
+        _g("dow_thu", "seasonality", "boolean",
+           "TRUE when T is a Thursday.", _T, "always computed"),
+        _g("dow_fri", "seasonality", "boolean",
+           "TRUE when T is a Friday.", _T, "always computed"),
+        _g("dow_sat", "seasonality", "boolean",
+           "TRUE when T is a Saturday.", _T, "always computed"),
+        _g("is_weekend", "seasonality", "boolean",
+           "TRUE when T is Saturday or Sunday.", _T, "always computed"),
         _g("dom", "seasonality", "smallint", "Day of month of T.", _T, "always computed"),
         _g("doy", "seasonality", "smallint", "Day of year of T.", _T, "always computed"),
         _g("woy", "seasonality", "smallint", "ISO week of year of T.", _T, "always computed"),
@@ -192,6 +245,10 @@ def _seasonality():
         _g("is_marketing_window", "seasonality", "boolean",
            "T's month is in marketing_months of the crop_calendar row.", _T,
            "false when no crop_calendar row covers the commodity"),
+        _g("is_peak_window", "seasonality", "boolean",
+           "T's month is in peak_months (the seeded peak supply/arrival window) "
+           "of the crop_calendar row.", _T,
+           "false when no crop_calendar row covers the commodity"),
         _g("crop_calendar_known", "seasonality", "boolean",
            "Whether any crop_calendar row covers this commodity (state rows count).", _T,
            "always computed"),
@@ -208,6 +265,12 @@ def _seasonality():
         _g("is_state_festival_3d", "seasonality", "boolean",
            f"A state-specific festival of this state falls within +/-{FESTIVAL_FLAG_DAYS} days of T.",
            _T, "always computed"),
+        _g("festival_lead_7d", "seasonality", "boolean",
+           f"A national or this state's festival falls in [T, T+{FESTIVAL_EDGE_DAYS}]: "
+           "the pre-festival demand run-up window.", _T, "always computed"),
+        _g("festival_lag_7d", "seasonality", "boolean",
+           f"A national or this state's festival falls in [T-{FESTIVAL_EDGE_DAYS}, T]: "
+           "the post-festival window.", _T, "always computed"),
     ]
 
 

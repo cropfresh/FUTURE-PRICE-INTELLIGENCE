@@ -121,6 +121,9 @@ class FeatureStoreTest(unittest.TestCase):
         c.execute("DELETE FROM public.mandi_prices WHERE commodity=%s OR state=%s",
                   (COMMODITY, STATE))
         c.execute("DELETE FROM public.mandi_geo WHERE state=%s", (STATE,))
+        c.execute("DELETE FROM public.location_alias WHERE state_name=%s "
+                  "OR raw_name LIKE 'ZZTest%%' OR raw_name LIKE 'ZZFeatureDistrict%%'",
+                  (STATE,))
         c.close()
 
     # -------------------------------------------------- fixtures
@@ -424,6 +427,103 @@ class FeatureStoreTest(unittest.TestCase):
         self.assertEqual(n_orphan, 0)
 
 
+    def test_21_rolling_median_and_momentum(self):
+        # M1 Jan 9: window [Jan2..Jan8] = 101,102,106,107 -> median 104
+        self.assertAlmostEqual(
+            float(self._row(M1, _d(2026, 1, 9))["roll_median_7d"]), 104.0, places=6)
+        # M2 ramp Mar 3 (i=30): [Feb24..Mar2] = 223..229 -> median 226
+        row = self._row(M2, _d(2026, 3, 3))
+        self.assertAlmostEqual(float(row["roll_median_7d"]), 226.0, places=6)
+        self.assertAlmostEqual(
+            float(row["momentum_14_30"]),
+            (float(row["roll_mean_14d"]) - float(row["roll_mean_30d"]))
+            / float(row["roll_mean_30d"]), places=6)
+        self.assertAlmostEqual(float(row["price_change_pct_14d"]),
+                               (229 - 216) / 216, places=6)
+        self.assertAlmostEqual(float(row["price_change_pct_30d"]),
+                               (229 - 200) / 200, places=6)
+        # lag 21 exists and is NULL only when that exact day was not observed
+        self.assertAlmostEqual(float(row["price_lag_21d"]), 209.0, places=6)
+
+    def test_22_dow_indicators(self):
+        r = self._row(M1, _d(2026, 4, 1))  # Wednesday
+        self.assertTrue(r["dow_wed"])
+        for col in ("dow_mon", "dow_tue", "dow_thu", "dow_fri", "dow_sat",
+                    "is_weekend"):
+            self.assertFalse(r[col], col)
+        s = self._row(M1, _d(2026, 1, 10))  # Saturday
+        self.assertTrue(s["dow_sat"])
+        self.assertTrue(s["is_weekend"])
+        self.assertFalse(s["dow_mon"])
+
+    def test_23_peak_and_festival_windows(self):
+        r = self._row(M1, _d(2026, 11, 8))  # Diwali itself
+        self.assertTrue(r["festival_lead_7d"])
+        self.assertTrue(r["festival_lag_7d"])
+        lag_only = self._row(M1, _d(2026, 11, 11))
+        self.assertTrue(lag_only["festival_lag_7d"])
+        self.assertFalse(lag_only["festival_lead_7d"])
+        far = self._row(M1, _d(2026, 7, 1))
+        self.assertFalse(far["festival_lead_7d"])
+        self.assertFalse(far["festival_lag_7d"])
+        # no crop_calendar row for the synthetic crop: explicit false, not NULL
+        self.assertFalse(far["is_peak_window"])
+        n_seeded, n_peak = self.conn.execute(
+            """SELECT count(*), count(*) FILTER (WHERE cardinality(peak_months) > 0)
+               FROM features.crop_calendar cc
+               JOIN public.commodity_master dc USING (commodity_id)
+               WHERE dc.commodity_norm IN ('tomato', 'ragi(finger millet)',
+                                           'onion', 'potato')"""
+        ).fetchone()
+        self.assertGreater(n_seeded, 0)
+        self.assertEqual(n_peak, n_seeded)
+
+    def test_24_run_provenance(self):
+        run = self.conn.execute(
+            """SELECT run_id, feature_version, date_start, date_end, rows_written,
+                      feature_count, chunk_count, missingness
+               FROM features.feature_runs
+               WHERE feature_version = %s AND rows_written > 0
+               ORDER BY run_id DESC LIMIT 1""", (spec.FEATURE_VERSION,)).fetchone()
+        self.assertIsNotNone(run, "no completed feature_runs row")
+        run_id, version, ds, de, rows, nfeat, chunks, miss = run
+        self.assertEqual(version, spec.FEATURE_VERSION)
+        self.assertEqual(nfeat, len(spec.FEATURE_SPECS))
+        self.assertGreater(rows, 0)
+        self.assertGreaterEqual(chunks, 1)
+        self.assertIsNotNone(ds)
+        self.assertIsNotNone(de)
+        self.assertLessEqual(ds, de)
+        self.assertGreater(miss["rows"], 0)
+        self.assertIn("price_lag_1d", miss["null_fraction"])
+        self.assertIn("state_pooled", miss["by_group"])
+        # every metadata row is stamped with the build that last wrote it
+        max_run, max_stamp = self.conn.execute(
+            """SELECT (SELECT max(run_id) FROM features.feature_runs),
+                      (SELECT max(last_run_id) FROM features.feature_metadata)"""
+        ).fetchone()
+        self.assertIsNotNone(max_stamp)
+        self.assertEqual(max_stamp, max_run)
+
+    def test_25_observation_density(self):
+        dense = self._row(M2, _d(2026, 3, 5))
+        self.assertEqual(dense["obs_count_30d"], 30)
+        self.assertAlmostEqual(float(dense["obs_density_30d"]), 1.0, places=6)
+        sparse = self._row(M3, _d(2026, 2, 22))
+        self.assertEqual(sparse["obs_count_30d"], 2)
+        self.assertAlmostEqual(float(sparse["obs_density_30d"]), 2 / 30, places=6)
+        self.assertEqual(sparse["days_since_last_obs"], 1)
+
+    def test_26_state_return(self):
+        # current [Feb14..Feb20] vs baseline [Feb7..Feb13] (M2 ramp: mean 209)
+        row = self._row(M2, _d(2026, 2, 21))
+        self.assertIsNotNone(row["state_ret_7d"])
+        self.assertAlmostEqual(
+            float(row["state_ret_7d"]),
+            (float(row["state_roll_mean_7d"]) - 209.0) / 209.0, places=6)
+        self.assertIsNone(row["state_ret_30d"])  # baseline needs 10 obs
+
+
 class RealDataPipelineTest(unittest.TestCase):
     """Real-data pipeline checks (Ragi/Tomato x Karnataka) on the live DB.
 
@@ -497,6 +597,26 @@ class RealDataPipelineTest(unittest.TestCase):
             (cid, sid, row[3], row[2], row[2])).fetchone()
         self.assertEqual(row[1], expected[1])
         self.assertAlmostEqual(float(row[0]), float(expected[0]), places=6)
+        # Phase 3: sparse series expose density/staleness explicitly, and the
+        # state-pooled context covers the days this mandi did not report.
+        n_density, n_stale, n_state, n_cal = self.conn.execute(
+            """SELECT count(*) FILTER (WHERE obs_density_30d IS NOT NULL),
+                      count(*) FILTER (WHERE obs_density_30d IS NOT NULL
+                                        AND days_since_last_obs >= 7),
+                      count(*) FILTER (WHERE state_ret_7d IS NOT NULL),
+                      count(*) FILTER (WHERE crop_calendar_known)
+               FROM features.price_features
+               WHERE commodity_id=%s AND state_id=%s""", (cid, sid)).fetchone()
+        self.assertGreater(n_density, 0)
+        self.assertGreater(n_stale, 0)   # sparse: gaps of a week or more
+        self.assertGreater(n_state, 0)   # state context fills the gaps
+        self.assertGreater(n_cal, 0)     # seeded calendar applies to Ragi
+        bad = self.conn.execute(
+            """SELECT count(*) FROM features.price_features
+               WHERE commodity_id=%s AND state_id=%s
+                 AND (obs_density_30d < 0 OR obs_density_30d > 1)""",
+            (cid, sid)).fetchone()[0]
+        self.assertEqual(bad, 0)
 
     def test_02_tomato_karnataka(self):
         if not (self.tomato and self.ka):

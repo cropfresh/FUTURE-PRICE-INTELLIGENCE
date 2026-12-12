@@ -108,6 +108,46 @@ Fetches `MAX(arrival_date)+1 → today`, re-fetches the last 3 days, upserts
 into `market_intel.mandi_prices`, logs to `market_intel.daily_import_log`.
 Idempotent — safe to rerun.
 
+## Rebuild the Phase 2 name hygiene, price quarantine and gap ledger
+
+```bash
+cd services/forecast
+DATABASE_URL="postgres://cropfresh:<POSTGRES_PASSWORD from .env>@localhost:5433/market_intel" \
+  .venv/bin/python scripts/phase2_build.py --all
+```
+
+Steps: `--links` (`public.mandi_geo_link`: every state/district/market triple
+matched to `mandi_geo` or recorded as unmatched with the reason; a mandi only
+matches inside its own district, so `Gazipur` in Ghazipur district never takes
+Hapur's coordinates), `--quarantine` (`market_intel.price_quarantine`: invalid
+prices and robust-z spikes, flagged not deleted), `--arrivals`
+(`market_intel.arrival_availability`), `--quality`
+(`market_intel.commodity_mandi_data_quality`: row count, active date span,
+missing-arrivals rate and price-spike share per commodity × mandi), `--gaps`
+(`market_intel.calendar_gaps`: `upstream_gap` vs `ingest_gap` per contiguous
+missing range), `--report` (read-only summary). Derived tables, rebuilt on every
+run and recorded in `market_intel.hygiene_runs`. Names are enforced on write by
+trigger `market_intel.trg_fpi_normalize_prices` (migrations
+`017_canonical_names_hygiene.up.sql` and `018_gap_classification.up.sql`).
+
+A gap day takes its class from `market_intel.v_gap_day_class`, the single place
+the evidence lives: another series observed that day (`feed_live:`), a curated
+source absence in `market_intel.known_upstream_gaps` (`known_upstream:`), or a
+successful run that came back empty (`feed_covered:`) is `upstream_gap`;
+anything else (`no_request_evidence`) is `ingest_gap` — the pipeline's own
+stall until someone shows the source was asked. The 2025-11-07..2025-11-28 and
+2026-04-22..2026-11-25 windows are curated upstream gaps.
+
+`--quarantine` computes a per-series median and MAD over the whole store; at the
+default 4 MB `work_mem` that one query can run for hours. Run it with
+`PGOPTIONS="-c work_mem=1GB -c enable_nestloop=off"` (observed 4m28s on the
+2026-12-11 store of 28.2M rows).
+
+`--quarantine` computes a per-series median and MAD over the whole store; at the
+default 4 MB `work_mem` that one query can run for hours. Run it with
+`PGOPTIONS="-c work_mem=1GB -c enable_nestloop=off"` (observed 4m28s on the
+2026-12-11 store of 28.2M rows).
+
 ## Run forecasts
 
 ```bash
@@ -121,7 +161,9 @@ cd services/forecast
 .venv/bin/python scripts/accuracy_report.py --days 30
                                                  # MAPE/MAE per commodity
 .venv/bin/python scripts/data_quality.py         # data-quality checks + alerts
-.venv/bin/python -m features.build               # Phase 2 feature store build (features.price_features)
+.venv/bin/python -m features.build               # v3 feature-store build (features.price_features)
+.venv/bin/python -m features.build --states Karnataka
+                                                 # scope one state; re-runs resume by upsert
 ```
 
 ## Deploy

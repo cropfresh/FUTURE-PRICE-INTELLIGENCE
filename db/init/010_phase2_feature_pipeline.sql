@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS features.crop_calendar (
     sowing_months     integer[] NOT NULL,
     harvest_months    integer[] NOT NULL,
     marketing_months  integer[] NOT NULL,
+    peak_months       integer[] NOT NULL DEFAULT '{}',
     notes             text,
     updated_at        timestamptz NOT NULL DEFAULT now(),
     UNIQUE NULLS NOT DISTINCT (commodity_id, state_id, season)
@@ -112,8 +113,9 @@ CREATE TABLE IF NOT EXISTS features.price_features (
     generated_at    timestamptz NOT NULL DEFAULT now(),
 
     -- A. price history (per commodity + mandi, anchored at T-1)
-    price_lag_1d  numeric, price_lag_3d  numeric,
-    price_lag_7d  numeric, price_lag_14d numeric,
+    price_lag_1d  numeric, price_lag_2d  numeric,
+    price_lag_3d  numeric, price_lag_7d  numeric,
+    price_lag_14d numeric, price_lag_21d numeric,
     price_lag_30d numeric, price_lag_90d numeric,
     price_lag_365d numeric,
     last_known_price  numeric,
@@ -121,6 +123,7 @@ CREATE TABLE IF NOT EXISTS features.price_features (
     roll_mean_7d  numeric, roll_mean_14d  numeric,
     roll_mean_30d numeric, roll_mean_90d  numeric,
     roll_mean_365d numeric,
+    roll_median_7d numeric, roll_median_14d numeric, roll_median_30d numeric,
     roll_std_7d  numeric, roll_std_30d  numeric, roll_std_90d numeric,
     roll_min_7d  numeric, roll_min_14d  numeric,
     roll_min_30d numeric, roll_min_90d  numeric, roll_min_365d numeric,
@@ -128,9 +131,10 @@ CREATE TABLE IF NOT EXISTS features.price_features (
     roll_max_30d numeric, roll_max_90d  numeric, roll_max_365d numeric,
     obs_count_7d integer, obs_count_14d integer,
     obs_count_30d integer, obs_count_90d integer, obs_count_365d integer,
-    price_change_pct_1d numeric,
-    price_change_pct_7d numeric,
-    momentum_7_30  numeric, momentum_30_90 numeric,
+    price_change_pct_1d numeric, price_change_pct_7d numeric,
+    price_change_pct_14d numeric, price_change_pct_30d numeric,
+    momentum_7_30  numeric, momentum_14_30 numeric, momentum_30_90 numeric,
+    obs_density_30d numeric,
     volatility_cv_7d numeric, volatility_cv_30d numeric,
     spread_pct_last numeric,
 
@@ -138,18 +142,25 @@ CREATE TABLE IF NOT EXISTS features.price_features (
     state_roll_mean_7d  numeric,
     state_roll_mean_30d numeric,
     state_obs_count_7d  integer,
+    state_obs_count_30d integer,
     state_mandis_reporting_7d integer,
+    state_ret_7d  numeric,
+    state_ret_30d numeric,
 
     -- B. seasonality
     dow smallint, dom smallint, doy smallint, woy smallint,
     month smallint, quarter smallint,
     fin_year smallint, fin_month smallint,
+    dow_mon boolean, dow_tue boolean, dow_wed boolean,
+    dow_thu boolean, dow_fri boolean, dow_sat boolean, is_weekend boolean,
     fourier_sin_1 double precision, fourier_cos_1 double precision,
     fourier_sin_2 double precision, fourier_cos_2 double precision,
     is_sowing_season boolean, is_harvest_season boolean,
-    is_marketing_window boolean, crop_calendar_known boolean,
+    is_marketing_window boolean, is_peak_window boolean,
+    crop_calendar_known boolean,
     days_to_next_festival integer, days_since_prev_festival integer,
     is_national_festival_3d boolean, is_state_festival_3d boolean,
+    festival_lead_7d boolean, festival_lag_7d boolean,
 
     -- C. arrivals (wired to daily_mandi_price_aggregates.arrival_quantity;
     -- NULL + missing flag while the feed carries no arrivals)
@@ -199,16 +210,25 @@ CREATE TABLE IF NOT EXISTS features.feature_metadata (
     latest_input_date text        NOT NULL,
     null_policy       text        NOT NULL,
     feature_version   text        NOT NULL,
+    last_run_id       bigint,
     updated_at        timestamptz NOT NULL DEFAULT now()
 );
 
+-- One row per build: scope, date range, row counts, feature version and the
+-- per-column missingness summary computed after the build finishes.
 CREATE TABLE IF NOT EXISTS features.feature_runs (
     run_id            bigserial PRIMARY KEY,
     started_at        timestamptz NOT NULL DEFAULT now(),
     finished_at       timestamptz,
+    feature_version   text,
     params            jsonb       NOT NULL DEFAULT '{}'::jsonb,
+    date_start        date,
+    date_end          date,
     rows_written      bigint      NOT NULL DEFAULT 0,
     duplicates_skipped bigint     NOT NULL DEFAULT 0,
+    feature_count     integer,
+    chunk_count       integer,
+    missingness       jsonb       NOT NULL DEFAULT '{}'::jsonb,
     notes             text
 );
 

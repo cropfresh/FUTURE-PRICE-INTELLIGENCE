@@ -1,0 +1,12 @@
+[Unit]
+Description=CropFresh FPI nightly database backup (02:00 IST)
+Documentation=file:///opt/cropfresh/docs/forecast/cloud-deployment-nirvana.md
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+Persistent=true
+RandomizedDelaySec=10m
+Unit=fpi-backup.service
+
+[Install]
+WantedBy=timers.target

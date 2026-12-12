@@ -27,13 +27,24 @@ from . import calendar_seed, metadata, spec
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 DDL_PATH = _REPO_ROOT / "db" / "init" / "010_phase2_feature_pipeline.sql"
+# Phase 3 signals live in an idempotent migration so a live database converges
+# without a rebuild; it is applied on every run, after the base DDL.
+MIGRATION_PATH = (
+    _REPO_ROOT / "db" / "migrations" / "014_phase3_feature_signals.up.sql"
+)
 
 _DAY0 = "DATE '1970-01-01'"
 
 
 def ensure_schema(conn) -> None:
-    """Apply the feature-store DDL (idempotent)."""
+    """Apply the feature-store DDL and the Phase 3 migration (idempotent)."""
     conn.execute(DDL_PATH.read_text())
+    # psql metacommands (\set) are not SQL: drop them for the driver.
+    migration = "\n".join(
+        line for line in MIGRATION_PATH.read_text().splitlines()
+        if not line.lstrip().startswith("\\")
+    )
+    conn.execute(migration)
 
 
 def _chunks(conn, commodities, states):
@@ -165,17 +176,21 @@ WHERE a.commodity_id = %(cid)s
 """
 
 # Window names: wh = all history before T; w7..w365 = trailing windows;
-# ws7/ws30 = state-pooled trailing windows; warr14 = [T-14d, T-8d] arrivals
-# baseline for the week-on-week arrivals change.
+# ws7/ws30 = state-pooled trailing windows; ws7b/ws30b = the state baseline
+# frames immediately before those windows (for state returns); warr14 =
+# [T-14d, T-8d] arrivals baseline for the week-on-week arrivals change.
 _WINDOWS = ",\n    ".join(
     [f"wh AS (PARTITION BY s.mandi_id ORDER BY s.day_value "
      f"RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)"]
     + [f"w{w} AS (PARTITION BY s.mandi_id ORDER BY s.day_value "
        f"RANGE BETWEEN {w} PRECEDING AND 1 PRECEDING)"
-       for w in spec.ROLL_WINDOWS]
+       for w in sorted(set(spec.ROLL_WINDOWS) | set(spec.ROLL_MEDIAN_WINDOWS))]
     + [f"ws{w} AS (PARTITION BY s.state_id ORDER BY s.day_value "
        f"RANGE BETWEEN {w} PRECEDING AND 1 PRECEDING)"
        for w in spec.STATE_ROLL_WINDOWS]
+    + [f"ws{w}b AS (PARTITION BY s.state_id ORDER BY s.day_value "
+       f"RANGE BETWEEN {b['lag_from']} PRECEDING AND {b['lag_to']} PRECEDING)"
+       for w, b in spec.STATE_BASE_WINDOWS.items()]
     + ["warr14 AS (PARTITION BY s.mandi_id ORDER BY s.day_value "
        "RANGE BETWEEN 14 PRECEDING AND 8 PRECEDING)"]
 )
@@ -207,6 +222,9 @@ def _win_exprs() -> list[str]:
     for w in spec.STATE_ROLL_WINDOWS:
         e.append(f"avg(s.modal_price) OVER ws{w} AS sm{w}")
         e.append(f"count(*) OVER ws{w} AS sc{w}")
+    for w, b in spec.STATE_BASE_WINDOWS.items():
+        e.append(f"avg(s.modal_price) OVER ws{w}b AS sm{w}b")
+        e.append(f"count(*) OVER ws{w}b AS sc{w}b")
     e += [
         # arrivals aggregates over non-null arrival rows only
         "avg(s.arrivals) OVER w7 AS arrm7",
@@ -225,14 +243,27 @@ def _rolled_exprs() -> list[str]:
     for w, minp in spec.ROLL_WINDOWS.items():
         e.append(f"(CASE WHEN w.c{w} >= {minp} THEN w.m{w} END) AS roll_mean_{w}d")
         e.append(f"w.c{w} AS obs_count_{w}d")
+        if w in spec.ROLL_MEDIAN_WINDOWS:
+            # PG has no ordered-set aggregate OVER window: correlated range
+            # subquery over the chunk (indexed on mandi_id, day_value).
+            e.append(
+                f"(SELECT CASE WHEN count(*) >= {minp} THEN "
+                f"percentile_cont(0.5) WITHIN GROUP (ORDER BY x.modal_price) END "
+                f"FROM chunk_src x WHERE x.mandi_id = w.mandi_id "
+                f"AND x.day_value BETWEEN w.day_value - {w} AND w.day_value - 1) "
+                f"AS roll_median_{w}d"
+            )
         if w in spec.STD_WINDOWS:
             e.append(f"(CASE WHEN w.c{w} >= {minp} THEN w.s{w} END) AS roll_std_{w}d")
         for kind in ("min", "max"):
             e.append(f"(CASE WHEN w.c{w} >= {minp} THEN w.{kind}{w} END) AS roll_{kind}_{w}d")
     for w, minp in spec.STATE_ROLL_WINDOWS.items():
         e.append(f"(CASE WHEN w.sc{w} >= {minp} THEN w.sm{w} END) AS state_roll_mean_{w}d")
+    for w, b in spec.STATE_BASE_WINDOWS.items():
+        e.append(f"(CASE WHEN w.sc{w}b >= {b['min_periods']} THEN w.sm{w}b END) AS _state_m{w}b")
     e += [
         "w.sc7 AS state_obs_count_7d",
+        "w.sc30 AS state_obs_count_30d",
         "mr.n_rep AS state_mandis_reporting_7d",
         # arrivals (spec min-periods: avg7 >= 3, avg30 >= 10, vol30 >= 2)
         "w.arr_last AS arrivals_last",
@@ -264,8 +295,13 @@ def _derived_exprs() -> dict:
     return {
         "price_change_pct_1d": _ratio("r.price_lag_1d - r.price_lag_2d", "r.price_lag_2d"),
         "price_change_pct_7d": _ratio("r.price_lag_1d - r.price_lag_7d", "r.price_lag_7d"),
+        "price_change_pct_14d": _ratio("r.price_lag_1d - r.price_lag_14d", "r.price_lag_14d"),
+        "price_change_pct_30d": _ratio("r.price_lag_1d - r.price_lag_30d", "r.price_lag_30d"),
         "momentum_7_30": _ratio(f"{m7} - {m30}", m30),
+        "momentum_14_30": _ratio("r.roll_mean_14d - " + m30, m30),
         "momentum_30_90": _ratio(f"{m30} - {m90}", m90),
+        "state_ret_7d": _ratio("r.state_roll_mean_7d - r._state_m7b", "r._state_m7b"),
+        "state_ret_30d": _ratio("r.state_roll_mean_30d - r._state_m30b", "r._state_m30b"),
         "volatility_cv_7d": _ratio("r.roll_std_7d", m7),
         "volatility_cv_30d": _ratio("r.roll_std_30d", m30),
         "spread_pct_last": _ratio("r.last_known_price - " + m7, m7),
@@ -279,6 +315,13 @@ def _seasonal_exprs() -> dict:
     d = "d.arrival_date"
     return {
         "dow": f"extract(dow from {d})::smallint",
+        "dow_mon": f"(extract(dow from {d}) = 1)",
+        "dow_tue": f"(extract(dow from {d}) = 2)",
+        "dow_wed": f"(extract(dow from {d}) = 3)",
+        "dow_thu": f"(extract(dow from {d}) = 4)",
+        "dow_fri": f"(extract(dow from {d}) = 5)",
+        "dow_sat": f"(extract(dow from {d}) = 6)",
+        "is_weekend": f"(extract(dow from {d}) IN (0, 6))",
         "dom": f"extract(day from {d})::smallint",
         "doy": f"extract(doy from {d})::smallint",
         "woy": f"extract(week from {d})::smallint",
@@ -295,6 +338,7 @@ def _seasonal_exprs() -> dict:
         "is_sowing_season": f"extract(month from {d})::int = ANY(%(sowing)s)",
         "is_harvest_season": f"extract(month from {d})::int = ANY(%(harvest)s)",
         "is_marketing_window": f"extract(month from {d})::int = ANY(%(marketing)s)",
+        "is_peak_window": f"extract(month from {d})::int = ANY(%(peak)s)",
         "crop_calendar_known": "%(crop_known)s",
         "days_to_next_festival": (
             "(SELECT min(f.fest_date) - d.arrival_date FROM features.festival_calendar f "
@@ -318,6 +362,16 @@ def _seasonal_exprs() -> dict:
             "AND f.state_id = d.state_id "
             f"AND f.fest_date BETWEEN d.arrival_date - {spec.FESTIVAL_FLAG_DAYS} "
             f"AND d.arrival_date + {spec.FESTIVAL_FLAG_DAYS}))"
+        ),
+        "festival_lead_7d": (
+            "(EXISTS (SELECT 1 FROM features.festival_calendar f "
+            f"WHERE f.fest_date BETWEEN d.arrival_date AND d.arrival_date + {spec.FESTIVAL_EDGE_DAYS} "
+            "AND (f.scope = 'national' OR (f.scope = 'state' AND f.state_id = d.state_id))))"
+        ),
+        "festival_lag_7d": (
+            "(EXISTS (SELECT 1 FROM features.festival_calendar f "
+            f"WHERE f.fest_date BETWEEN d.arrival_date - {spec.FESTIVAL_EDGE_DAYS} AND d.arrival_date "
+            "AND (f.scope = 'national' OR (f.scope = 'state' AND f.state_id = d.state_id))))"
         ),
     }
 
@@ -345,6 +399,7 @@ def _feature_exprs() -> dict:
     exprs.update(_dormant_exprs())
     exprs.update({
         "completeness_90d": "d.obs_count_90d::double precision / 90.0",
+        "obs_density_30d": "d.obs_count_30d::double precision / 30.0",
         "region_cluster": (
             "(SELECT (floor(m.latitude / 2) * 100 + floor(m.longitude / 2))::smallint "
             "FROM public.mandi_master m WHERE m.mandi_id = d.mandi_id)"
@@ -416,18 +471,21 @@ ON CONFLICT (commodity_id, state_id, district_id, mandi_id, price_date) DO UPDAT
 
 def _crop_params(conn, commodity_id: int, state_id: int) -> dict:
     rows = conn.execute(
-        """SELECT state_id, sowing_months, harvest_months, marketing_months
+        """SELECT state_id, sowing_months, harvest_months, marketing_months,
+                  peak_months
            FROM features.crop_calendar WHERE commodity_id = %s""",
         (commodity_id,),
     ).fetchall()
     state_rows = [r for r in rows if r[0] == state_id]
     picked = state_rows if state_rows else [r for r in rows if r[0] is None]
     if not picked:
-        return {"sowing": [], "harvest": [], "marketing": [], "crop_known": False}
+        return {"sowing": [], "harvest": [], "marketing": [], "peak": [],
+                "crop_known": False}
     return {
         "sowing": [m for r in picked for m in r[1]],
         "harvest": [m for r in picked for m in r[2]],
         "marketing": [m for r in picked for m in r[3]],
+        "peak": [m for r in picked for m in r[4]],
         "crop_known": True,
     }
 
@@ -436,6 +494,52 @@ def _day_value(d) -> int:
     if isinstance(d, str):
         d = dt.date.fromisoformat(d)
     return (d - dt.date(1970, 1, 1)).days
+
+
+def _missingness(conn, version, date_start, date_end, commodity_ids, state_ids):
+    """Per-column null fractions for the rows this run covers (one scan)."""
+    cols = spec.feature_columns()
+    where = ["feature_version = %s"]
+    args = [version]
+    if date_start:
+        where.append("price_date >= %s")
+        args.append(date_start)
+    if date_end:
+        where.append("price_date <= %s")
+        args.append(date_end)
+    where.append("commodity_id = ANY(%s::int[])")
+    args.append(commodity_ids)
+    where.append("state_id = ANY(%s::int[])")
+    args.append(state_ids)
+    aggs = ", ".join(f"count(*) FILTER (WHERE {c} IS NULL) AS {c}" for c in cols)
+    row = conn.execute(
+        f"SELECT count(*)::bigint, min(price_date), max(price_date), {aggs} "
+        f"FROM features.price_features WHERE {' AND '.join(where)}",
+        args,
+    ).fetchone()
+    rows = int(row[0])
+    date_min = row[1].isoformat() if row[1] else None
+    date_max = row[2].isoformat() if row[2] else None
+    if rows == 0:
+        return {"rows": 0, "date_min": date_min, "date_max": date_max,
+                "by_group": {}, "all_null": [], "null_fraction": {}}
+    nulls = dict(zip(cols, row[3:]))
+    frac = {c: round(n / rows, 4) for c, n in nulls.items()}
+    grouped = {}
+    for f in spec.FEATURE_SPECS:
+        grouped.setdefault(f["group"], []).append(frac[f["name"]])
+    return {
+        "rows": rows,
+        "date_min": date_min,
+        "date_max": date_max,
+        "by_group": {
+            g: {"columns": len(v),
+                "mean_null_fraction": round(sum(v) / len(v), 4)}
+            for g, v in grouped.items()
+        },
+        "all_null": sorted(c for c, n in nulls.items() if n == rows),
+        "null_fraction": frac,
+    }
 
 
 def build(conn, commodities=None, states=None, start_date=None, end_date=None,
@@ -457,9 +561,11 @@ def build(conn, commodities=None, states=None, start_date=None, end_date=None,
         "version": version,
     }
     run_id = conn.execute(
-        """INSERT INTO features.feature_runs (params, notes)
-           VALUES (%s::jsonb, %s) RETURNING run_id""",
-        (json.dumps({k: (v if isinstance(v, (int, str, list, bool, type(None)))
+        """INSERT INTO features.feature_runs
+             (feature_version, feature_count, params, notes)
+           VALUES (%s, %s, %s::jsonb, %s) RETURNING run_id""",
+        (version, n_features,
+         json.dumps({k: (v if isinstance(v, (int, str, list, bool, type(None)))
                          else str(v)) for k, v in params.items()}),
          f"build scope: commodities={commodities!r} states={states!r} "
          f"dates=[{start_date}..{end_date}] version={version}"),
@@ -467,7 +573,7 @@ def build(conn, commodities=None, states=None, start_date=None, end_date=None,
 
     chunk_sql = _compose_chunk_sql()
     conn.execute(_TEMP_TABLES)
-    metadata.write_metadata(conn, version)
+    metadata.write_metadata_for_run(conn, run_id, version)
     chunks = _chunks(conn, commodity_ids, state_ids)
     log(f"feature build run {run_id}: {n_features} features, "
         f"{len(chunks)} commodity+state chunks, seeds {seed_stats}")
@@ -504,14 +610,24 @@ def build(conn, commodities=None, states=None, start_date=None, end_date=None,
             log(f"  chunk {i}/{len(chunks)} rows={rows_written} "
                 f"elapsed={time.monotonic() - t0:.0f}s")
 
+    missingness = _missingness(conn, version, start_date, end_date,
+                               commodity_ids, state_ids)
+    date_min = missingness.pop("date_min") or (
+        start_date.isoformat() if isinstance(start_date, dt.date) else start_date)
+    date_max = missingness.pop("date_max") or (
+        end_date.isoformat() if isinstance(end_date, dt.date) else end_date)
     conn.execute(
         """UPDATE features.feature_runs
-           SET finished_at = now(), rows_written = %s
+           SET finished_at = now(), rows_written = %s, chunk_count = %s,
+               date_start = %s, date_end = %s, missingness = %s::jsonb
            WHERE run_id = %s""",
-        (rows_written, run_id),
+        (rows_written, len(chunks), date_min, date_max,
+         json.dumps(missingness), run_id),
     )
     summary = {"run_id": run_id, "chunks": len(chunks), "rows_written": rows_written,
-               "feature_version": version,
+               "feature_version": version, "feature_count": n_features,
+               "date_start": date_min, "date_end": date_max,
+               "all_null_columns": len(missingness["all_null"]),
                "elapsed_s": round(time.monotonic() - t0, 1)}
     log(f"feature build done: {summary}")
     return summary

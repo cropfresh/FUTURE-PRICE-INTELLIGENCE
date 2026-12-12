@@ -1,8 +1,8 @@
-# Phase 2 — Leakage-Safe Feature Pipeline
+# Phase 2/3 — Leakage-Safe Feature Pipeline (v3)
 
 **STATUS:** APPROVED - implemented
-**LAST UPDATED:** 2026-11-26
-**STATUS EVIDENCE:** 2026-11-26 — `unittest discover -s tests -t . -p "test_features.py"` → `Ran 23 tests in 103.736s OK` against the permanent dev DB (127.0.0.1:5433/market_intel), including the perturbation leakage test, Ragi×Karnataka and Tomato×Karnataka end-to-end builds through the Phase 1 foundation. Full-store rebuild not yet re-run after the v2 re-point (hours-long job); see "Open items".
+**LAST UPDATED:** 2026-12-12
+**STATUS EVIDENCE:** 2026-12-12 — v3 build re-ran over **8,136,876** Phase 1 aggregate rows (`phase1_build.py --aggregates`, 3m50s): Ragi×Karnataka **4,270** rows, run **123**, `feature_version = 'v3'`, date range 2020-01-01…2026-12-11. Leakage audit on those rows: **0** `price_lag_1d` mismatches against the aggregate at `T−1`, **0** rows with `days_since_last_obs < 1`, **0** future-dated rows; 800/800 sampled `roll_mean_7d` values recomputed exactly from the aggregates. `tests/test_features.py` → `Ran 29 tests … OK` on the dev DB. Full one-state population is running as job `feature-store-karnataka` (154 commodity chunks); the 2,291-chunk all-India store remains an hours-long job, see "Open items".
 
 Builds on Phase 1 (`PHASE_1_DATA_FOUNDATION.md`): keys and prices come from
 `public.daily_mandi_price_aggregates`, resolved through `commodity_master`,

@@ -1,0 +1,122 @@
+# CropFresh FPI — Nirvana Labs production stack (single n1 VM).
+#
+# PostgreSQL 18 is NOT a container here: it runs on the host, data directory on
+# the ABS volume at /mnt/abs/pgdata, listening on loopback and the private
+# bridge below only (see pg18-abs.sh). This file runs the API, the dashboard,
+# the daily scheduler and Caddy.
+#
+# From /opt/cropfresh on the VM:
+#   docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml up -d --build
+#
+# Redis and MinIO are deliberately absent: neither is implemented in the app
+# (AGENTS.md §7), so there is nothing for them to serve on a credit budget.
+name: cropfresh-fpi
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-api-env: &api-env
+  DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env (pg18-abs.sh writes it)}
+  ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:?set ADMIN_API_TOKEN in .env}
+  DATA_GOV_API_KEY: ${DATA_GOV_API_KEY:-}
+  INGEST_STATES: ${INGEST_STATES:-Karnataka}
+  FPI_HORIZON_DAYS: ${FPI_HORIZON_DAYS:-7}
+  CORS_ORIGINS: ${CORS_ORIGINS:-}
+  REDIS_URL: ""
+
+services:
+  api:
+    build:
+      context: ../../services/forecast
+    image: cropfresh-fpi/forecast:${FPI_IMAGE_TAG:-prod}
+    restart: unless-stopped
+    environment: *api-env
+    networks: [fpi]
+    expose: ["8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/admin/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 40s
+    logging: *default-logging
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+
+  scheduler:
+    image: cropfresh-fpi/forecast:${FPI_IMAGE_TAG:-prod}
+    restart: unless-stopped
+    command: ["python", "scripts/scheduler.py"]
+    environment:
+      <<: *api-env
+      FPI_PYTHON: python
+      FPI_SKIP_PODMAN: "1"
+      FPI_RUN_HOUR_IST: ${FPI_RUN_HOUR_IST:-22:00}
+    networks: [fpi]
+    depends_on:
+      api:
+        condition: service_healthy
+    logging: *default-logging
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+
+  dashboard:
+    build:
+      context: ../../services/dashboard
+    image: cropfresh-fpi/dashboard:${FPI_IMAGE_TAG:-prod}
+    restart: unless-stopped
+    environment:
+      FPI_API_URL: http://api:8000
+      NODE_ENV: production
+    networks: [fpi]
+    expose: ["3000"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 20s
+    logging: *default-logging
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+
+  caddy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      FPI_DOMAIN: ${FPI_DOMAIN:?set FPI_DOMAIN in .env}
+      API_DOMAIN: ${API_DOMAIN:?set API_DOMAIN in .env}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [fpi]
+    depends_on:
+      api:
+        condition: service_healthy
+      dashboard:
+        condition: service_healthy
+    logging: *default-logging
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  fpi:
+    driver: bridge
+    ipam:
+      config:
+        # Fixed so the host Postgres can bind exactly this gateway and nothing
+        # else. Keep in step with FPI_BRIDGE_IP in pg18-abs.sh.
+        - subnet: 172.28.0.0/24
+          gateway: 172.28.0.1
+
+volumes:
+  caddy_data:
+  caddy_config:
