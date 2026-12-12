@@ -27,8 +27,12 @@ log "dump: $DUMP ($(du -h "$DUMP" | cut -f1))"
 log "target: $($PSQL -Atc 'select version()')"
 
 # Refuse to restore over a non-empty database: this is a one-shot load.
-ROWS="$($PSQL -Atc "select case when to_regclass('market_intel.mandi_prices') is null
-                             then 0 else (select count(*) from market_intel.mandi_prices) end")"
+# to_regclass first: a CASE cannot guard a reference to a missing relation,
+# because the whole statement is parsed before it is evaluated.
+ROWS=0
+if [ "$($PSQL -Atc "select to_regclass('market_intel.mandi_prices') is not null")" = "t" ]; then
+  ROWS="$($PSQL -Atc 'select count(*) from market_intel.mandi_prices')"
+fi
 [ "$ROWS" = "0" ] || die "market_intel.mandi_prices already holds $ROWS rows; refusing to double-load"
 
 log "restoring (jobs=$JOBS) ..."

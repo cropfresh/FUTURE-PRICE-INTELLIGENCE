@@ -23,6 +23,8 @@ DB_ROLE="${FPI_DB_ROLE:-cropfresh}"
 # Private bridge the compose stack uses; Postgres listens here and nowhere else.
 BRIDGE_IP="${FPI_BRIDGE_IP:-172.28.0.1}"
 BRIDGE_CIDR="${FPI_BRIDGE_CIDR:-172.28.0.0/24}"
+# Primary address the host itself uses to reach BRIDGE_IP (backups, admin psql).
+HOST_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 
 log() { echo "==> $*"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -120,7 +122,10 @@ if ! grep -q 'FPI managed rules' "$HBA"; then
   cat >> "$HBA" <<EOF
 
 # FPI managed rules — private bridge and loopback only, never 0.0.0.0/0
+# HOST_IP: backups run on the host and reach ${BRIDGE_IP} from the primary
+# address, so that source needs an explicit rule.
 host    ${DB_NAME}   ${DB_ROLE}   ${BRIDGE_CIDR}   scram-sha-256
+host    ${DB_NAME}   ${DB_ROLE}   ${HOST_IP}/32    scram-sha-256
 host    ${DB_NAME}   ${DB_ROLE}   127.0.0.1/32     scram-sha-256
 EOF
 fi

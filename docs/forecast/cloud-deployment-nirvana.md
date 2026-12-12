@@ -702,6 +702,24 @@ Expected: `18/fpi` **active (running)**; `/mnt/abs/pgdata`; `127.0.0.1,172.28.0.
 `5432`; accepting connections; ~94 G on `/mnt/abs`; the only extension is
 `plpgsql`. If TimescaleDB appears, the cluster is wrong — this design has none.
 
+**The `5432` above is the one thing that fails on a fresh VM.** Installing
+`postgresql-18` also creates the package's default cluster, `18/main`, which
+claims port 5432 first — so `initdb` gives `fpi` 5433 and the stack cannot
+connect. Check and fix once, before §7:
+
+```bash
+pg_lsclusters                                   # 18 fpi 5433 + 18 main 5432?
+sudo pg_dropcluster --stop 18 main              # the default cluster is empty
+sudo sed -i 's/^port = 5433/port = 5432/' /etc/postgresql/18/fpi/postgresql.conf
+sudo systemctl restart postgresql@18-fpi
+pg_lsclusters                                   # 18 fpi 5432 online
+```
+
+`pg18-abs.sh` also writes two `pg_hba` rules beyond loopback and the bridge:
+one for the host's own primary address, because the nightly backup reaches
+`DATABASE_URL` (the bridge IP) from that address, and the bridge rule alone
+does not match it.
+
 ### 6.2 Finish the `.env` that pg18-abs.sh wrote
 
 The four database keys are already there and **must not be edited**: compose and
@@ -850,6 +868,19 @@ It:
 5. `ANALYZE` and runs `verify-db.sql`, which fails closed on a bad count.
 
 Notes:
+
+- **Grants after a `--no-owner` restore.** `pg_restore --no-owner` leaves every
+  object owned by `postgres`, so the app role (`POSTGRES_USER`, here
+  `cropfresh`) has no privileges and `/readyz` still answers 503 with
+  `permission denied for table mandi_prices`. Grant once after the load:
+
+  ```bash
+  sudo -u postgres psql -p 5432 -d market_intel -v ON_ERROR_STOP=1 \
+    -c 'GRANT USAGE ON SCHEMA market_intel, public, features, backtests TO cropfresh;' \
+    -c 'GRANT SELECT ON ALL TABLES IN SCHEMA market_intel, public, features, backtests TO cropfresh;' \
+    -c 'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA market_intel, public, features, backtests TO cropfresh;' \
+    -c 'ALTER DEFAULT PRIVILEGES IN SCHEMA market_intel, public, features, backtests GRANT SELECT ON TABLES TO cropfresh;'
+  ```
 
 - **No TimescaleDB.** The source is plain PostgreSQL 18 and the target has only
   `plpgsql`. Do not run `CREATE EXTENSION timescaledb`, and ignore
@@ -1164,6 +1195,35 @@ sudo systemctl status fpi-backup.service --no-pager | head -12
 ls -lh /opt/cropfresh/backups | tail -3
 ```
 
+### 8.6 No domain yet: serve over HTTP on the IP
+
+Until `FPI_DOMAIN` and `API_DOMAIN` resolve to this VM, Caddy cannot obtain
+certificates. Two files cover that window and are dropped again when DNS exists:
+
+| File | What it does |
+|---|---|
+| `deploy/nirvana/Caddyfile.ip` | one site on `:80`: dashboard on `/`, API on `/api`, `/admin/health`, `/healthz`, `/readyz`; every other `/admin/*` answers 403 |
+| `deploy/nirvana/docker-compose.ip.yml` | override that mounts `Caddyfile.ip` instead of `Caddyfile` |
+
+```bash
+cd /opt/cropfresh
+docker compose --env-file .env \
+  -f deploy/nirvana/docker-compose.prod.yml \
+  -f deploy/nirvana/docker-compose.ip.yml up -d --build
+```
+
+Set `FPI_DOMAIN`, `API_DOMAIN` and `CORS_ORIGINS` to the public IP and give
+`ACME_EMAIL` a placeholder: nothing uses it while ACME is inactive.
+
+Two traps, both real on this VM:
+
+- **The VM cannot reach its own public IP.** There is no NAT hairpin, so a
+  health check or `curl` aimed at `http://<public-ip>/` from the box itself
+  fails. Point `FPI_BASE_URL` and `FPI_API_BASE_URL` in `.env` at
+  `http://127.0.0.1` and verify the public path from outside.
+- **The scheduler has no HTTP server.** It inherits the image's `/readyz`
+  healthcheck and reports `unhealthy` forever;
+  `docker-compose.prod.yml` disables the healthcheck for that service only.
 ---
 
 ## 9. Backups

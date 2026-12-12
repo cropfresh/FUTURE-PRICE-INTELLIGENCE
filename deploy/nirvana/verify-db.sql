@@ -80,7 +80,7 @@ BEGIN
 END $$;
 
 \echo '--- business-key index'
-SELECT indexrelid::regclass AS index_name, indexdef
+SELECT indexrelid::regclass AS index_name, pg_get_indexdef(indexrelid) AS indexdef
 FROM pg_index
 WHERE indrelid = 'market_intel.mandi_prices'::regclass
   AND indisunique

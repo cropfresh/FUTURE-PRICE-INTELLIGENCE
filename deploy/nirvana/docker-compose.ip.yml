@@ -1,0 +1,19 @@
+# HTTP-only override for the pre-domain smoke test: swaps the domain Caddyfile
+# for Caddyfile.ip, which answers on port 80 from the VM's IP.
+#
+#   docker compose --env-file .env \
+#     -f deploy/nirvana/docker-compose.prod.yml \
+#     -f deploy/nirvana/docker-compose.ip.yml up -d
+#
+# Everything else (api, scheduler, dashboard, the fpi bridge, the host Postgres
+# on 172.28.0.1:5432) comes from the base file unchanged.
+services:
+  caddy:
+    volumes:
+      - ./Caddyfile.ip:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

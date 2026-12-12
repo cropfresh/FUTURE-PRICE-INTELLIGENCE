@@ -52,6 +52,9 @@ services:
     image: cropfresh-fpi/forecast:${FPI_IMAGE_TAG:-prod}
     restart: unless-stopped
     command: ["python", "scripts/scheduler.py"]
+    # The image's HEALTHCHECK probes /readyz, which this process never serves.
+    healthcheck:
+      disable: true
     environment:
       <<: *api-env
       FPI_PYTHON: python

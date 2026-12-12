@@ -1,0 +1,31 @@
+# HTTP-only Caddyfile for the window before a domain resolves to this VM.
+#
+# Use with docker-compose.ip.yml. It serves everything on port 80 from the VM's
+# public IP: the dashboard on / and the API under /api, /admin/health, /healthz
+# and /readyz. Admin mutations are blocked from the internet here, exactly as in
+# Caddyfile; reach them over an SSH tunnel (ssh -L 8000:127.0.0.1:8000).
+#
+# Once FPI_DOMAIN and API_DOMAIN resolve to the VM, drop the override and switch
+# back to Caddyfile, which obtains certificates over ACME.
+:80 {
+	encode zstd gzip
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+	log {
+		output stdout
+		format console
+	}
+
+	@adminMutations {
+		path /admin/*
+		not path /admin/health
+	}
+	respond @adminMutations "admin endpoints are not public; use an SSH tunnel" 403
+
+	@apiPaths path /api/* /admin/* /healthz /readyz
+	reverse_proxy @apiPaths api:8000
+	reverse_proxy dashboard:3000
+}
