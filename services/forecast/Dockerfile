@@ -29,7 +29,9 @@ RUN mkdir -p logs backups && chown -R 10001:10001 /srv
 USER 10001:10001
 
 EXPOSE 8000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=5 \
-  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/admin/health', timeout=4)"]
+# /readyz is one SELECT 1. /admin/health aggregates ~28M rows (36s measured on
+# 2026-12-12), so a health check pointed there could never pass.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=4)"]
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -463,6 +463,28 @@ def commodities_list():
     ]}
 
 
+@app.get("/healthz")
+def healthz():
+    """Liveness: the process is up. Never touches the database."""
+    return {"status": "ok"}
+
+
+@app.get("/readyz")
+def readyz():
+    """Readiness: the database answers one round trip.
+
+    Deliberately not /admin/health — that endpoint aggregates ~28M rows and takes
+    tens of seconds, which is useless as a container health check.
+    """
+    try:
+        with _conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            cur.fetchone()
+    except Exception as e:  # pragma: no cover - surfaced for ops
+        raise HTTPException(status_code=503, detail=f"database unavailable: {e}")
+    return {"status": "ready"}
+
+
 @app.get("/admin/health")
 def health():
     try:

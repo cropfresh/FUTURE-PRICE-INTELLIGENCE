@@ -35,9 +35,11 @@ services:
     restart: unless-stopped
     environment: *api-env
     networks: [fpi]
-    expose: ["8000"]
+    # Loopback only: up.sh curls 127.0.0.1:8000 on the host, and the firewall
+    # opens nothing but 22/80/443.
+    ports: ["127.0.0.1:8000:8000"]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/admin/health', timeout=4).status == 200 else 1)"]
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=4).status == 200 else 1)"]
       interval: 30s
       timeout: 8s
       retries: 3
@@ -72,7 +74,7 @@ services:
       FPI_API_URL: http://api:8000
       NODE_ENV: production
     networks: [fpi]
-    expose: ["3000"]
+    ports: ["127.0.0.1:3000:3000"]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s

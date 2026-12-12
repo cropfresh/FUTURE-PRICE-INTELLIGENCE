@@ -86,11 +86,11 @@ CONF_DIR="/etc/postgresql/18/$CLUSTER/conf.d"
 mkdir -p "$CONF_DIR"
 
 # --------------------------------------------------------- 5. tuning/hba --
-# Sized for n1-standard-2 (2 vCPU / 8 GB). Re-run with FPI_PG_RAM_GB set if
-# the VM is resized.
+# Sized for the production VM (4 vCPU / 14 GiB). Percentages are read from
+# /proc/meminfo, so a resized VM only needs a re-run (or FPI_PG_RAM_GB).
 RAM_GB="$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)"
 SHARED_BUFFERS="$((RAM_GB * 25 / 100))GB"
-CACHE_SIZE="$((RAM_GB * 60 / 100))GB"
+CACHE_SIZE="$((RAM_GB * 65 / 100))GB"
 [ "$RAM_GB" -ge 16 ] && SHARED_BUFFERS="$((RAM_GB * 30 / 100))GB"
 cat > "$CONF_DIR/10-fpi-tuning.conf" <<EOF
 # CropFresh FPI — ${RAM_GB}GB RAM, ${DEVICE} ABS

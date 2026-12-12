@@ -28,7 +28,12 @@ fail() {
 curl -fsS --max-time 15 "$FPI_BASE_URL/" -o /dev/null ||
     fail "dashboard $FPI_BASE_URL did not return 2xx"
 
-health="$(curl -fsS --max-time 15 "$FPI_API_BASE_URL/admin/health")" ||
+# Availability first: /readyz is one round trip. /admin/health aggregates ~28M
+# rows (36s measured 2026-12-12) and must not gate the uptime check.
+curl -fsS --max-time 15 "$FPI_API_BASE_URL/readyz" -o /dev/null ||
+    fail "API $FPI_API_BASE_URL/readyz did not return 2xx"
+
+health="$(curl -fsS --max-time 120 "$FPI_API_BASE_URL/admin/health")" ||
     fail "API $FPI_API_BASE_URL/admin/health did not return 2xx"
 
 echo "$health" | jq -e '.status == "ok" and .db.ok == true' >/dev/null ||

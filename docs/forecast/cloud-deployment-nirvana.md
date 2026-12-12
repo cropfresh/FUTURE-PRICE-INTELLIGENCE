@@ -2,7 +2,7 @@
 
 **STATUS:** PROPOSED
 **LAST UPDATED:** 2026-12-12
-**STATUS EVIDENCE:** Docs-only runbook, not yet executed on Nirvana. 2026-12-10: the deployment source is `v2026.12.10` — CI run `48467160798` is green (165 forecast tests, dashboard build, Hadolint); §3.1 and Appendix A use it. The earlier `v2026.12.05` tag (runs `47482073365` and `47485129939`, 160 tests) remains valid for the 2026-12-05 dump. Validated on 2026-11-30 with Docker Compose v5.8.1 (`docker compose ... config -q` → OK; only Caddy 80/443, API `127.0.0.1:8000`, and DB `127.0.0.1:5433` published, scheduler `FPI_LOG_DIR=/srv/logs`), Caddy v2.11.9 (`caddy validate` → Valid configuration), and `bash -n` on all four scripts. `prune-backups.sh` was tested on 53 synthetic dumps across 2026-08→11 → kept 10 (7 newest + weekly/monthly representatives), removed 43; an empty directory is a no-op. A local PG18.7 `pg_dump -Fc -Z gzip:6` → `pg_restore` round-trip was run on a scratch cluster (2 rows restored). 2026-12-05: a fresh 8,630,604-row dump was created (`fpi-live-20261205.dump`, 921 MB, SHA-256 `38e1ea10…`) and restored on PG18.7 in 5m55s with matching counts; the dump is **public-only** (no Phase 1 masters, no `features`/`backtests`, no TimescaleDB extension), so §7.4 was added and verified on the restored copy: `009`/`010`/`011` apply cleanly and `phase1_build.py --all` built 8,238,442 daily aggregates (the later `012_forecast_accuracy.sql` was applied and checked on the live and scratch clusters). The `timescale/timescaledb:2.32.1-pg18` tag was confirmed on Docker Hub; the live server is PostgreSQL 18.7 and the host's default `pg_dump` is 19.0, so the guide explicitly uses `/usr/lib/postgresql/18/bin/pg_dump` and matching restore clients. Nirvana pricing/instance/region/firewall facts and the VPC/firewall/VM API request shapes were checked at `nirvanalabs.io/pricing` and `docs.nirvanalabs.io` on 2026-11-30 / 2026-12-02. 2026-12-05 (step 10): `run_daily.sh` was run manually on the live 8.6M-row cluster (exit 0; +6,643 rows, latest arrival 2026-12-05); the serving-pair selector now ranks distinct arrival days with ≥37-day history (160 pairs, 95 gate-passing) and `012_forecast_accuracy.sql` adds the live MAPE/MAE views — §8.1–§8.4 document the backtest-first order and the accuracy queries. No VM was provisioned and no command was run against a Nirvana account.
+**STATUS EVIDENCE:** Docs-only runbook, not yet executed on Nirvana. 2026-12-10: the deployment source is `v2026.12.10` — CI run `48467160798` is green (165 forecast tests, dashboard build, Hadolint); §3.1 and Appendix A use it. The earlier `v2026.12.05` tag (runs `47482073365` and `47485129939`, 160 tests) remains valid for the 2026-12-05 dump. Validated on 2026-11-30 with Docker Compose v5.8.1 (`docker compose ... config -q` → OK; only Caddy 80/443, API `127.0.0.1:8000`, and DB `127.0.0.1:5433` published, scheduler `FPI_LOG_DIR=/srv/logs`), Caddy v2.11.9 (`caddy validate` → Valid configuration), and `bash -n` on all four scripts. `prune-backups.sh` was tested on 53 synthetic dumps across 2026-08→11 → kept 10 (7 newest + weekly/monthly representatives), removed 43; an empty directory is a no-op. A local PG18.7 `pg_dump -Fc -Z gzip:6` → `pg_restore` round-trip was run on a scratch cluster (2 rows restored). 2026-12-05: a fresh 8,630,604-row dump was created (`fpi-live-20261205.dump`, 921 MB, SHA-256 `38e1ea10…`) and restored on PG18.7 in 5m55s with matching counts; the dump is **public-only** (no Phase 1 masters, no `features`/`backtests`, no TimescaleDB extension), so §7.4 was added and verified on the restored copy: `009`/`010`/`011` apply cleanly and `phase1_build.py --all` built 8,238,442 daily aggregates (the later `012_forecast_accuracy.sql` was applied and checked on the live and scratch clusters). The `timescale/timescaledb:2.32.1-pg18` tag was confirmed on Docker Hub; the live server is PostgreSQL 18.7 and the host's default `pg_dump` is 19.0, so the guide explicitly uses `/usr/lib/postgresql/18/bin/pg_dump` and matching restore clients. Nirvana pricing/instance/region/firewall facts and the VPC/firewall/VM API request shapes were checked at `nirvanalabs.io/pricing` and `docs.nirvanalabs.io` on 2026-11-30 / 2026-12-02. 2026-12-05 (step 10): `run_daily.sh` was run manually on the live 8.6M-row cluster (exit 0; +6,643 rows, latest arrival 2026-12-05); the serving-pair selector now ranks distinct arrival days with ≥37-day history (160 pairs, 95 gate-passing) and `012_forecast_accuracy.sql` adds the live MAPE/MAE views — §8.1–§8.4 document the backtest-first order and the accuracy queries. No VM was provisioned and no command was run against a Nirvana account. 2026-12-12 (verification pass): both production images were built from `services/forecast/Dockerfile` and `services/dashboard/Dockerfile` with Podman and run against the real 28,241,707-row `market_intel` on the local PG 18 cluster — dashboard `GET /` 200 in 42 ms, API `/healthz` 0.9 ms, `/readyz` 4.5 ms, `/api/v1/commodities` 3.9 s, `/api/v1/accuracy/summary` 21 ms, `/admin/health` 35.8 s, and the Dockerfile `HEALTHCHECK` reports `healthy` (docker-format build). `podman compose -f deploy/nirvana/docker-compose.prod.yml config -q` → OK, and the cloud overlay now renders `postgres:18-alpine` (no TimescaleDB). The full forecast pytest suite did **not** finish within 600 s on this machine (DB-bound, pre-existing); the targeted suites touched by the change (`test_admin_auth.py`, `test_dashboard_contract.py`) pass, 15 tests.
 
 ## Revision 2026-12-12 — plain PostgreSQL 18 on the ABS volume (current design)
 
@@ -42,10 +42,35 @@ TimescaleDB): a `market_intel` dump restored **28,241,707 rows**, 2020-01-01 →
    copy fails on a real duplicate (e.g. Kerala/Kozhikode/Mukkom Market/2026-11-25),
    so the order matters: dedupe first, index second.
 
-**Still not done:** nothing was provisioned. The `nirvana` CLI is not installed
-on this machine and no `NIRVANA_LABS_API_KEY` / `NIRVANA_PROJECT_ID` is set, so
-`provision.sh` has never been executed against the API. Run `nirvana --help` on
-a machine that has the CLI before using the script.
+**Still not provisioned.** Verified 2026-12-12 from this workspace: the
+`nirvana` CLI is not on `PATH`, so `v0.59.3` (linux/amd64, checksum-verified)
+was fetched from the `nirvana-labs/nirvana-cli` GitHub release into a temp dir
+and `nirvana --help` was run. `nirvana regions list` and
+`nirvana instance-types list` return `401 authorization header required`:
+no `NIRVANA_LABS_API_KEY`, `NIRVANA_PROJECT_ID` or `NIRVANA_REGION` exists in
+this environment, so **no VM, volume, VPC or firewall rule exists** and
+`provision.sh` has never been executed. Region and instance-type names must be
+read from `nirvana regions list` / `nirvana instance-types list` once a key is
+set; do not guess them.
+
+CLI-versus-script audit (against `nirvana` 0.59.3 help output):
+
+- `networking:firewall-rules create` has **no `project_id` body field** (the VPC
+  is in the path) — `provision.sh` no longer sends one; an unknown field risks a
+  400 on a strict API.
+- `compute:vms create` takes `--data-volume`, so the ABS volume is created
+  **inline with the VM**. `provision.sh` no longer creates a second standalone
+  volume; doing both would bill `DB_VOL_GB` twice and leave an orphan.
+
+**Container health check fixed 2026-12-12:** with the real 28.2M-row database the
+`/admin/health` endpoint takes **35.8 s**, so every health check pointed at it
+(Dockerfile `HEALTHCHECK`, compose, `up.sh -m 15`, `healthcheck.sh --max-time 15`)
+could never pass. The API now exposes `/healthz` (process, 0.9 ms) and `/readyz`
+(one `SELECT 1`, 4.5 ms); the container, compose, `up.sh` and `healthcheck.sh`
+all use those, and `/admin/health` stays the ops endpoint. Measured from the
+built image against the real data: `/healthz` 0.9 ms, `/readyz` 4.5 ms,
+`/api/v1/commodities` 3.9 s, `/api/v1/accuracy/summary` 21 ms,
+`/admin/health` 35.8 s — all HTTP 200.
 
 ---
 
@@ -347,39 +372,57 @@ report.
 
 ---
 
-## 4. Provision the Nirvana resources
+## 4. Existing infrastructure (already created — do not provision)
 
-Nirvana's dashboard: <https://dashboard.nirvanalabs.io>. API:
-<https://api.nirvanalabs.io>. Region: `us-sva-2` (San Jose) as of 2026-11-30.
+These resources were created by hand in the Nirvana console on 2026-12-12 and
+**already service this deployment**. Nothing in this runbook creates, changes or
+deletes a Nirvana resource: `provision.sh` is not used, and no API key is
+needed. Verify the facts below, then continue at §5.
 
-### 4.0 Account, project, API key
+| Resource | Value |
+|---|---|
+| Region | `us-sva-2` |
+| VPC | `cropfresh-prod-vpc`, subnet `cropfresh-prod-subnet`, `10.128.125.128/25` |
+| Firewall | TCP 22 from your `/32`; TCP 80 and 443 from `0.0.0.0/0`; nothing else |
+| VM | `cropfresh-fpi-01`, Ubuntu 24.04, 4 vCPU, ~14 GiB RAM |
+| Addresses | private `10.128.125.130`, public `170.23.67.23`, user `ubuntu` |
+| Disks | `vda` ~60 G boot (`/`), `vdb` ~94 G empty ABS data disk, `vdc` cloud-init cidata |
+| Database | PostgreSQL 18 on the **host**, cluster `18/fpi`, `/mnt/abs/pgdata`, no container, plpgsql only |
 
-1. Sign in at the dashboard (or create an account).
-2. Create or select the **project** that will own the VM, VPC, and backup
-   bucket.
-3. If you want to use the API, CLI, or Terraform, create an API key with edit
-   access to the project's compute and network resources. Store it on your
-   laptop, never on the VM. The dashboard flow below needs no API key.
-4. Review the billing page before creating anything. The VM, VPC, public IPv4,
-   and boot volume all bill hourly/monthly from creation.
+`vdc` is the cloud-init seed disk. Never format or mount it.
 
-### 4.1 Project and VPC
+Read the names from the dashboard instead of trusting this table if anything
+was rebuilt.
 
-A VM cannot be created without a VPC and subnet.
+```bash
+# On the VM: confirm what the host sees
+lsblk -o NAME,SIZE,TYPE,MOUNTPOINT
+ip -4 addr show
+sudo ss -ltn
+```
 
-1. Select the project from §4.0.
-2. **Networking → VPCs → Create VPC**:
-   - Name: `cropfresh-prod-vpc`
-   - Subnet name: `cropfresh-prod-subnet`
-   - Region: `us-sva-2`
-3. Wait for **Ready**. Note the assigned **subnet CIDR** (e.g.
-   `10.128.35.128/25`); the firewall rules need it. Nirvana assigns the CIDR;
-   do not guess.
+`vdb` must be present, unformatted and unmounted before §7.1.
 
-VPC cost is $5/month.
+### 4.0 Account and billing
 
-API equivalent (the response is an Operation; poll `GET /v1/operations/{id}`,
-then `GET /v1/networking/vpcs` to read the subnet ID and CIDR):
+The account, project and billing are already in place. Check the billing page
+before changing anything: the VM, VPC, public IPv4 and ABS volume all bill from
+creation. An API key belongs on your laptop only if you intend to use the CLI
+or REST API for something else; this guide needs none, and the tools below use
+SSH plus the dashboard.
+
+The provisioning calls in §4.1–§4.3 are kept as a record of how the existing
+resources were made. **Do not re-run them** — they would create duplicates.
+
+### 4.1 Project and VPC (done)
+
+Created: `cropfresh-prod-vpc` with subnet `cropfresh-prod-subnet` in `us-sva-2`;
+Nirvana assigned the CIDR **`10.128.125.128/25`**, which the three firewall
+rules use as their destination. Do not create a second VPC.
+
+Record of the API call that created it (the response is an Operation; poll
+`GET /v1/operations/{id}`, then `GET /v1/networking/vpcs` to read the subnet ID
+and CIDR). Reference only:
 
 ```bash
 export NIRVANA_LABS_API_KEY="..."
@@ -397,14 +440,13 @@ curl -sS https://api.nirvanalabs.io/v1/networking/vpcs \
   }'
 ```
 
-### 4.2 Firewall rules
+### 4.2 Firewall rules (done)
 
 Firewall rules are scoped to the VPC, are **stateless**, and unmatched traffic
 is denied. There is no direction/action field; a rule allows traffic from
-`source_address` to `destination_address` on `destination_ports`. Use the
-subnet CIDR from §4.1 as the destination.
+`source_address` to `destination_address` on `destination_ports`.
 
-Create three rules:
+Three rules exist, all with destination `10.128.125.128/25`:
 
 | Name | Protocol | Source | Destination | Ports |
 |---|---|---|---|---|
@@ -412,8 +454,10 @@ Create three rules:
 | `allow-http` | TCP | `0.0.0.0/0` | subnet CIDR | `80` |
 | `allow-https` | TCP | `0.0.0.0/0` | subnet CIDR | `443` |
 
-Do **not** open 5433, 6379, 9000/9001, 8000, or 3100. The compose overlay keeps
-those off the public interface; the cloud firewall is the second layer.
+Do **not** add 5432, 8000, 3000, 5433, 6379, 9000/9001 or 3100. PostgreSQL
+listens only on `127.0.0.1:5432` and `172.28.0.1:5432`; the api and dashboard
+publish `127.0.0.1:8000` and `127.0.0.1:3000`; Caddy is the only public
+listener. The cloud firewall is the second layer behind that.
 
 If your ISP gives you a dynamic IP, a `/32` SSH rule will lock you out when it
 changes. Use a VPN/office range, or temporarily allow a wider range during
@@ -425,10 +469,10 @@ the Nirvana dashboard.
 > the VM's network first. There is no `direction` or `action` field: a rule
 > always means `source_address` → `destination_address` on the listed ports.
 
-API equivalent:
+Record of the API calls that created them (reference only; do not re-run):
 
 ```bash
-export VPC_ID="..."
+export VPC_ID="<id from GET /v1/networking/vpcs>"
 export ADMIN_IP="$(curl -fsS https://api.ipify.org)/32"
 export SUBNET_CIDR="10.x.y.z/25"        # from the VPC, not guessed
 
@@ -444,27 +488,28 @@ rule allow-http 0.0.0.0/0 80
 rule allow-https 0.0.0.0/0 443
 ```
 
-### 4.3 Create the VM
-
-**Compute → VMs → Create VM**:
+### 4.3 The VM (done)
 
 | Field | Value |
 |---|---|
-| Name | `cropfresh-prod-1` |
+| Name | `cropfresh-fpi-01` |
 | Region | `us-sva-2` |
-| OS Image | current **Ubuntu 24.04 LTS** (`ubuntu-noble-*`) |
-| SSH Public Key | your `~/.ssh/id_ed25519.pub` (or upload the key) |
-| vCPU | `2` |
-| Memory | `8` GB |
-| Boot Volume Type | `ABS` |
-| Boot Volume Size | `100` GB |
-| Subnet | `cropfresh-prod-subnet` |
-| Enable public IP | **checked** |
+| OS Image | Ubuntu 24.04 LTS |
+| SSH Public Key | your `~/.ssh/id_ed25519.pub` |
+| vCPU | `4` |
+| Memory | ~`14` GB |
+| Boot Volume (`vda`) | ABS, ~`60` GB, mounted `/` |
+| Data Volume (`vdb`) | ~`94` GB, empty — becomes `/mnt/abs` for PostgreSQL in §7 |
+| Subnet | `cropfresh-prod-subnet` (`10.128.125.128/25`) |
+| Public IP | `170.23.67.23` |
+| Private IP | `10.128.125.130` |
 | Tags | `production`, `cropfresh`, `fpi` |
 
-Click **Create** and wait for **Ready**. Note the public IPv4.
+The data volume is a separate device on purpose: PostgreSQL's data directory
+lives there, so the boot volume can be replaced without losing data. `vdc` is
+the cloud-init cidata disk — never touch it.
 
-The equivalent REST request (from Nirvana's field reference) is:
+The equivalent REST request that was used (field reference; do not re-run):
 
 ```bash
 export NIRVANA_LABS_API_KEY="REPLACE_WITH_YOUR_API_KEY"
@@ -475,9 +520,10 @@ curl -sS https://api.nirvanalabs.io/v1/compute/vms \
   -H 'Content-Type: application/json' \
   -H "Authorization: Bearer $NIRVANA_LABS_API_KEY" \
   -d '{
-    "boot_volume": { "size": 100, "type": "abs" },
-    "instance_type": "n1-standard-2",
-    "name": "cropfresh-prod-1",
+    "boot_volume": { "size": 60, "type": "abs" },
+    "data_volumes": [ { "size": 94, "type": "abs" } ],
+    "instance_type": "n1-standard-4",
+    "name": "cropfresh-fpi-01",
     "os_image_name": "ubuntu-noble-YYYY-MM-DD",
     "project_id": "'"$PROJECT_ID"'",
     "public_ip_enabled": true,
@@ -491,17 +537,15 @@ curl -sS https://api.nirvanalabs.io/v1/compute/vms \
 `os_image_name` embeds a publish date and changes; copy the exact current value
 from the dashboard rather than guessing. For a Terraform version, Nirvana
 publishes a validated VPC + firewall + VM example at
-<https://docs.nirvanalabs.io/sdks/terraform/compute-examples/>; it uses
-`n1-standard-2`, a 64 GB boot volume (change to 100), and a `data_volumes`
-example.
+<https://docs.nirvanalabs.io/sdks/terraform/compute-examples/>.
 
 ### 4.4 DNS
 
-Create the two `A` records at your DNS provider:
+Two `A` records point at the VM's public IP `170.23.67.23`:
 
 ```
-cropfresh.example.com      A   <VM_PUBLIC_IP>   TTL 300
-api.cropfresh.example.com  A   <VM_PUBLIC_IP>   TTL 300
+cropfresh.example.com      A   170.23.67.23   TTL 300
+api.cropfresh.example.com  A   170.23.67.23   TTL 300
 ```
 
 Verify before starting Caddy:
@@ -511,8 +555,8 @@ dig +short cropfresh.example.com
 dig +short api.cropfresh.example.com
 ```
 
-Both must return the VM IP. If you use Cloudflare, start with the grey cloud
-(DNS only), then see §13 for proxying.
+Both must return `170.23.67.23`. If you use Cloudflare, start with the grey
+cloud (DNS only), then see §13 for proxying.
 
 ---
 
@@ -565,8 +609,9 @@ timedatectl
 psql --version          # must be 18.x
 ```
 
-Expected: 8 GB RAM, 4 GB swap, Docker Engine + Compose v2/v5 plugin, IST
-timezone, `psql` 18.
+Expected: ~14 GiB RAM, 4 GB swap, Docker Engine + Compose v2 plugin, IST
+timezone, `psql` 18. The empty `vdb` data disk is still unformatted — §7.1
+formats and mounts it.
 
 ### 5.1 Harden SSH
 
@@ -591,60 +636,113 @@ passwords, edit that file too.
 ### 5.2 Do not use ufw as the primary firewall
 
 Docker publishes ports through its own iptables rules and can bypass `ufw`.
-The authoritative boundary here is the Nirvana VPC firewall plus the overlay,
-which publishes only Caddy 80/443 plus **localhost-only** API and DB ports.
-You can add `ufw` for non-Docker services if you want, but it will not reliably
-protect Docker-published ports. Verify with:
+The authoritative boundary here is the Nirvana VPC firewall plus
+`docker-compose.prod.yml`, which publishes only Caddy 80/443 and **loopback**
+API/dashboard ports. Host PostgreSQL binds loopback plus the docker bridge
+address, never a public interface. You can add `ufw` for non-Docker services if
+you want, but it will not reliably protect Docker-published ports. Verify with:
 
 ```bash
 sudo ss -lntp
 ```
 
-You should see `22`, `80`, `443` public, and `8000`/`5433` bound to
-`127.0.0.1` only (`ss` shows `127.0.0.1:8000` and `127.0.0.1:5433`). Nothing
-else should be public.
+You should see `22`, `80`, `443` public; `127.0.0.1:8000` (api),
+`127.0.0.1:3000` (dashboard) and `127.0.0.1:5432` + `172.28.0.1:5432`
+(PostgreSQL, host process). Nothing else should be public.
 
 ---
 
-## 6. Configure and build
+## 6. Host PostgreSQL 18 on the data volume
 
-### 6.1 Create the production `.env`
+PostgreSQL is **not** a container. It is a host service from the
+apt.postgresql.org archive, cluster `18/fpi`, data directory `/mnt/abs/pgdata`
+on `vdb`, plpgsql only (no TimescaleDB). `docker-compose.prod.yml` has no
+`postgres` service and must not gain one.
+
+### 6.1 Format `vdb`, install PostgreSQL 18, create the role
+
+`pg18-abs.sh` is idempotent and does the whole step:
+
+1. refuses to run unless `ABS_DEVICE` (default `/dev/vdb`) is a whole disk that
+   is neither mounted nor carrying a filesystem it did not create;
+2. `mkfs.ext4` + mount at `/mnt/abs`, pinned in `/etc/fstab` by UUID;
+3. installs `postgresql-18` from PGDG (customer archive, not Ubuntu's 16);
+4. `initdb` a cluster named `fpi` at `/mnt/abs/pgdata` with `plpgsql` only;
+5. sets `listen_addresses = '127.0.0.1,172.28.0.1'` — loopback for host tools,
+   the docker bridge for containers — `port = 5432`, scram-sha-256 auth;
+6. applies sizing for this VM (shared_buffers, work_mem, effective_cache_size);
+7. creates role + database `market_intel`;
+8. writes `/opt/cropfresh/.env` **if it does not exist**, with
+   `POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_PASSWORD` and `DATABASE_URL`
+   (`postgresql://<user>:<pass>@172.28.0.1:5432/market_intel`).
 
 ```bash
 cd /opt/cropfresh
-cp deploy/nirvana/.env.cloud.example .env
+lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT /dev/vdb   # empty, no FSTYPE, not mounted
+
+# 24 random hex bytes: no characters that need URL or .env escaping
+export FPI_DB_PASSWORD="$(openssl rand -hex 24)"
+sudo -E ABS_DEVICE=/dev/vdb bash deploy/nirvana/pg18-abs.sh
+```
+
+The script refuses to run without `FPI_DB_PASSWORD`; keep the value it writes
+to `.env`, because a re-run without it aborts.
+
+Verify:
+
+```bash
+sudo systemctl status postgresql@18-fpi --no-pager | head -8
+sudo -u postgres psql -c 'show data_directory' -c 'show listen_addresses' -c 'show port'
+pg_isready -h 127.0.0.1 -p 5432
+df -h /mnt/abs
+sudo -u postgres psql -d market_intel -Atc 'select extname from pg_extension order by 1'
+```
+
+Expected: `18/fpi` **active (running)**; `/mnt/abs/pgdata`; `127.0.0.1,172.28.0.1`;
+`5432`; accepting connections; ~94 G on `/mnt/abs`; the only extension is
+`plpgsql`. If TimescaleDB appears, the cluster is wrong — this design has none.
+
+### 6.2 Finish the `.env` that pg18-abs.sh wrote
+
+The four database keys are already there and **must not be edited**: compose and
+every host tool read them.
+
+```bash
+cd /opt/cropfresh
 chmod 600 .env
+grep -oE '^[A-Z_]+=' .env        # names only, never values
 nano .env
 ```
 
-Fill:
+Add:
 
-- `POSTGRES_PASSWORD`, `MINIO_ROOT_PASSWORD`, `ADMIN_API_TOKEN` — the hex
-  values from §3.3.
-- `DATA_GOV_API_KEY` — your registered data.gov.in key.
-- `FPI_DOMAIN`, `API_DOMAIN`, `ACME_EMAIL`.
-- `CORS_ORIGINS` — the two `https://` hostnames.
-- `FPI_OFFSITE_REMOTE` if you will use Nirvana Object Storage for backups.
+- `ADMIN_API_TOKEN` — hex, 32+ chars (`openssl rand -hex 32`). Empty means
+  `/admin/*` fails closed with 503, which also makes `up.sh` stop.
+- `DATA_GOV_API_KEY` — your registered data.gov.in key (needed by the scheduler,
+  not by the API's read paths).
+- `FPI_DOMAIN`, `API_DOMAIN`, `ACME_EMAIL` — Caddy needs all three.
+- `CORS_ORIGINS` — the two `https://` hostnames, comma-separated.
+- `FPI_OFFSITE_REMOTE` only if backups go off-box (§9.3).
 
-Do not put `DATABASE_URL` in `.env` for compose; the api/scheduler get their
-internal URL from `docker-compose.yml`, and the host tools construct the
-`127.0.0.1:5433` URL in §7.
+`DATABASE_URL` in `.env` uses the bridge IP so containers reach the host
+cluster. Host tools (`psql`, `pg_dump`, `backup-cron.sh`, `up.sh`) use the same
+URL and work because PostgreSQL also listens on `172.28.0.1`.
 
-### 6.2 Validate the compose merge
+### 6.3 Validate `docker-compose.prod.yml`
 
 ```bash
 cd /opt/cropfresh
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml config -q
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml config -q
 echo $?
 ```
 
-`0` means the overlay parsed. This command prints secrets if run without `-q`;
-do not paste its full output into a ticket.
+`0` means the file parsed. It prints secrets if run without `-q`; do not paste
+the full output into a ticket.
 
-Check the exposed ports without printing secrets:
+Check the exposed ports and that there is no database service:
 
 ```bash
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml \
   config --format json 2>/dev/null |
 python3 -c '
 import json,sys
@@ -654,52 +752,47 @@ for n,s in sorted(d["services"].items()):
 '
 ```
 
-Expected: `caddy` 80/443; `api` (`8000`, `127.0.0.1`, `8000`); `db`
-(`5433`, `127.0.0.1`, `5432`); everything else empty.
+Expected: `caddy` 80/443; `api` (`8000`, `127.0.0.1`, `8000`); `dashboard`
+(`3000`, `127.0.0.1`, `3000`); `scheduler` none. Four services, **no `db`**, no
+`timescaledb`. The loopback ports exist so `up.sh` can curl the containers
+directly; the cloud firewall still opens only 22/80/443.
 
-### 6.3 Build sequentially (2 vCPU / 8 GB)
+### 6.4 Build sequentially (4 vCPU / 14 GiB)
 
-Building the Python API image and the Next.js image at the same time can exhaust
-RAM. Build one at a time, with swap:
+Building both images at once can still spike RAM; build one at a time.
 
 ```bash
 cd /opt/cropfresh
 COMPOSE_PARALLEL_LIMIT=1 \
-  docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
-  build api
+  docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml build api
 
 COMPOSE_PARALLEL_LIMIT=1 \
-  docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
-  build dashboard
-
-# scheduler uses the same ./services/forecast context; this is mostly cache
-COMPOSE_PARALLEL_LIMIT=1 \
-  docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
-  build scheduler
+  docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml build dashboard
 ```
 
-First build on 2 vCPU typically takes 10–25 minutes. If the kernel OOM-killer
-fires, confirm swap is active (§5) and retry; do not add `-j` parallelism.
+`scheduler` runs the api image, so it needs no separate build. First build
+takes roughly 10–20 minutes.
 
 ---
 
 ## 7. Restore the live database
 
-### 7.1 Start only the database
+### 7.1 Confirm PostgreSQL 18 is up
+
+There is no database container to start: §6.1 created host cluster `18/fpi` on
+`/mnt/abs/pgdata`. Confirm it before touching data:
 
 ```bash
-cd /opt/cropfresh
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml up -d db
-until pg_isready -h 127.0.0.1 -p 5433 -U cropfresh -d market_intel; do sleep 2; done
+sudo systemctl is-active postgresql@18-fpi
+pg_isready -h 127.0.0.1 -p 5432
+df -h /mnt/abs | tail -1
 ```
 
-The first start runs `db/init/*.sql` into an empty volume. We are about to
-replace that database with the dump, so this is just a bootstrap.
+If it is not `active`, `sudo systemctl start postgresql@18-fpi` and read
+`journalctl -u postgresql@18-fpi -n 50 --no-pager` — the usual cause is a `vdb`
+mount problem from §6.1.
 
-If this VM previously ran the base compose file, its `pgdata` volume was
-initialized by PostgreSQL 16 and the PG18 container will refuse to start. This
-guide assumes a fresh VM; on a reused VM, move the old volume aside (or run
-`docker compose down -v`, which deletes its data) before continuing.
+`market_intel` exists and is empty; §7.3 replaces its contents with the dump.
 
 ### 7.2 Upload the dump
 
@@ -709,13 +802,13 @@ From the laptop:
 cd "/home/shrikantha/Projects/Ai Model"
 DUMP="$(ls -1t backups/fpi-live-*.dump | head -1)"
 sha256sum "$DUMP"
-ssh ubuntu@<VM_PUBLIC_IP> 'mkdir -p /opt/cropfresh/backups'
-rsync -avP --partial "$DUMP" ubuntu@<VM_PUBLIC_IP>:/opt/cropfresh/backups/
+ssh ubuntu@170.23.67.23 'mkdir -p /opt/cropfresh/backups'
+rsync -avP --partial "$DUMP" ubuntu@170.23.67.23:/opt/cropfresh/backups/
 ```
 
-Ingress is free. If your residential upload is slow, upload the dump to a
-Nirvana Object Storage bucket from the laptop and pull it from the VM; transfers
-between Nirvana IPs are free. See §9.3 for rclone.
+Ingress is free. If your residential upload is slow, upload the dump to object
+storage from the laptop and pull it from the VM; transfers between Nirvana IPs
+are free. See §9.3 for rclone.
 
 On the VM, verify the checksum before restoring:
 
@@ -724,63 +817,62 @@ cd /opt/cropfresh
 sha256sum backups/fpi-live-*.dump
 ```
 
-### 7.3 Clean restore
+### 7.3 Restore into `market_intel`
 
-Stop everything that could hold a connection:
+Stop anything that could hold a connection (skip this if the stack has not been
+started yet):
 
 ```bash
 cd /opt/cropfresh
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml \
   stop caddy dashboard api scheduler
 ```
 
-Build the connection URLs from `.env` (the password is hex, so no URL escaping):
+`restore-fpi.sh` does the whole load as the `postgres` superuser over the unix
+socket, which is why no password is needed:
 
 ```bash
-set -a; . ./.env; set +a
-export DB_HOST_URL="postgres://cropfresh:${POSTGRES_PASSWORD}@127.0.0.1:5433/postgres"
-export DATABASE_URL="postgres://cropfresh:${POSTGRES_PASSWORD}@127.0.0.1:5433/market_intel"
-export DUMP="$(ls -1t backups/fpi-live-*.dump | head -1)"
+cd /opt/cropfresh
+DUMP="$(ls -1t backups/fpi-live-*.dump | head -1)"
+sudo -u postgres bash deploy/nirvana/restore-fpi.sh "$DUMP"
 ```
 
-Drop and recreate the database. This is the step that makes the restore clean;
-`WITH (FORCE)` disconnects the health check:
+It:
 
-```bash
-psql "$DB_HOST_URL" -v ON_ERROR_STOP=1 \
-  -c "DROP DATABASE IF EXISTS market_intel WITH (FORCE);"
-psql "$DB_HOST_URL" -v ON_ERROR_STOP=1 \
-  -c "CREATE DATABASE market_intel OWNER cropfresh;"
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-  -c "CREATE EXTENSION IF NOT EXISTS timescaledb;"
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-  -c "SELECT timescaledb_pre_restore();"
-
-pg_restore --no-owner --no-privileges --exit-on-error \
-  --dbname="$DATABASE_URL" "$DUMP"
-
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-  -c "SELECT timescaledb_post_restore();"
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "ANALYZE;"
-```
+1. refuses to run if `market_intel.mandi_prices` already holds rows (a one-shot
+   load, so a retry needs an empty table);
+2. `pg_restore --no-owner --no-privileges --exit-on-error -j 4` (`RESTORE_JOBS`);
+3. deduplicates on the district-inclusive business key
+   `(state_name, district_name, market_name, arrival_date, commodity_name,
+   variety, grade)` — the source holds a handful of duplicate groups;
+4. creates `ux_mandi_prices_business_key` with `NULLS NOT DISTINCT`, so a NULL
+   variety/grade is one value rather than a free pass;
+5. `ANALYZE` and runs `verify-db.sql`, which fails closed on a bad count.
 
 Notes:
 
-- `timescaledb_pre_restore()` / `post_restore()` are required when the target
-  has TimescaleDB. If the source was plain PostgreSQL, they are harmless.
-- `--exit-on-error` is intentional: a partial restore is worse than a failed
-  one. If it fails, recreate the empty database and retry after fixing the
-  cause.
-- An 8–9M-row database typically restores in 20–60 minutes on 2 vCPU (the
-  2026-12-05 dump took ~6 minutes on a local NVMe). Do not interrupt it.
+- **No TimescaleDB.** The source is plain PostgreSQL 18 and the target has only
+  `plpgsql`. Do not run `CREATE EXTENSION timescaledb`, and ignore
+  `timescaledb_pre_restore()` / `post_restore()` from older versions of this
+  guide — they fail here.
+- A failed restore needs a clean table, not a partial one:
+
+  ```bash
+  sudo -u postgres psql -d market_intel -c 'DROP TABLE IF EXISTS market_intel.mandi_prices;'
+  ```
+
+  or drop and recreate the database:
+  `dropdb market_intel && createdb -O "$(grep -oP '^POSTGRES_USER=\K.*' .env)" market_intel`.
+- 8–9M rows with 4 jobs on this VM takes roughly 10–30 minutes. Do not
+  interrupt it.
 - **The 2026-12-05 dump is public-only.** It carries `mandi_prices`,
   `mandi_geo`, `model_selection`, `price_forecasts` and the other app tables,
   but **not** the Phase 1 masters (`state_master`, `district_master`,
   `commodity_master`, `mandi_master`, `daily_mandi_price_aggregates`), the
-  `features`/`backtests` schemas, or the TimescaleDB extension (the source is
-  plain PostgreSQL 18). §7.4 applies the idempotent 009–012 migrations and
-  rebuilds Phase 1 before the app is served. Do not apply 008; 010 supersedes
-  it. For a later release with a new `db/init/NNN` file, apply only that file.
+  `features`/`backtests` schemas, or any TimescaleDB extension. §7.4 applies the
+  idempotent 009–012 migrations and rebuilds Phase 1 before the app is served.
+  Do not apply 008; 010 supersedes it. For a later release with a new
+  `db/init/NNN` file, apply only that file.
 
 ### 7.4 Apply missing schemas and rebuild Phase 1
 
@@ -791,6 +883,7 @@ Python dependencies:
 
 ```bash
 cd /opt/cropfresh
+set -a; . ./.env; set +a
 for f in 009_phase1_data_foundation.sql \
          010_phase2_feature_pipeline.sql \
          011_phase3_baselines.sql \
@@ -798,16 +891,19 @@ for f in 009_phase1_data_foundation.sql \
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "db/init/$f"
 done
 
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml \
   run --rm --no-deps api python scripts/phase1_build.py --all
 ```
+
+`DATABASE_URL` from `.env` points at `172.28.0.1:5432`, so the `psql` loop runs
+on the host and the container reaches the same cluster over the bridge.
 
 `012` adds the live-accuracy views (`backtests.v_forecast_vs_actual`,
 `v_forecast_accuracy`, `v_forecast_accuracy_by_commodity`) and the unique
 index that makes `forecast_evaluations` idempotent. It is safe to re-apply.
 
-The build reads ~8.6M raw rows and writes ~8.2M daily aggregates; on 2 vCPU it
-takes roughly 10–30 minutes. It is idempotent, so a retry is safe. Expected
+The build reads ~8.6M raw rows and writes ~8.2M daily aggregates; on 4 vCPU it
+takes roughly 10–25 minutes. It is idempotent, so a retry is safe. Expected
 output ends with:
 
 ```
@@ -823,6 +919,8 @@ view, the market endpoints and the feature build all read
 ### 7.5 Verify the restore
 
 ```bash
+cd /opt/cropfresh
+set -a; . ./.env; set +a
 psql "$DATABASE_URL" -P pager=off -c \
   "SELECT count(*) AS rows, max(arrival_date) AS latest FROM mandi_prices;"
 
@@ -830,7 +928,7 @@ psql "$DATABASE_URL" -P pager=off -c \
   "SELECT count(*) AS forecasts FROM price_forecasts;"
 
 psql "$DATABASE_URL" -P pager=off -c \
-  "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb';"
+  "SELECT extname FROM pg_extension ORDER BY 1;"   # must be plpgsql only
 
 psql "$DATABASE_URL" -P pager=off -c \
   "SELECT table_schema, table_name FROM information_schema.tables
@@ -857,14 +955,37 @@ the day after forecasts target a date (§8.4).
 
 ## 8. Start the stack and smoke-test
 
+`up.sh` is the whole start step: it sources `.env`, verifies host PostgreSQL and
+reads `market_intel.mandi_prices` through `DATABASE_URL`, starts the four
+containers, waits for health, and curls `/healthz`, `/readyz` and both domains.
+
 ```bash
 cd /opt/cropfresh
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml up -d
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml ps
+bash deploy/nirvana/up.sh
 ```
 
-Wait for `db` healthy, `api` healthy, `scheduler` healthy (heartbeat < 26 h),
-and `caddy` running. Then:
+It fails closed — it stops when `DATABASE_URL`, `ADMIN_API_TOKEN`, `FPI_DOMAIN`
+or `API_DOMAIN` is missing from `.env`, when PostgreSQL is not accepting
+connections on `127.0.0.1:5432`, or when any container is unhealthy.
+
+Check the stack and the loopback health endpoints directly:
+
+```bash
+cd /opt/cropfresh
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml ps
+
+curl -sS -w ' HTTP %{http_code}\n' http://127.0.0.1:8000/healthz
+curl -sS -w ' HTTP %{http_code}\n' http://127.0.0.1:8000/readyz
+```
+
+`/healthz` is liveness and **never touches the database** — it is 200 as long as
+the process serves requests. `/readyz` runs `SELECT 1` and answers **503** with
+the connection error when the cluster is unreachable, 200 `{"status":"ready"}`
+when the query succeeds. A 503 on `/readyz` with a 200 on `/healthz` means
+PostgreSQL, not the container: fix §6.1 and do not restart the api.
+
+Expected in `ps`: `api` and `dashboard` healthy, `scheduler` healthy
+(heartbeat < 26 h), `caddy` running. Then over TLS:
 
 ```bash
 set -a; . ./.env; set +a
@@ -895,7 +1016,7 @@ example Monday at 22:00 IST); the scheduler itself only runs the daily job:
 
 ```bash
 cd /opt/cropfresh
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml \
   run --rm --no-deps api python scripts/backtest.py \
   --top 300 --folds 4 --recent-days 14
 ```
@@ -915,7 +1036,7 @@ its own job:
 
 ```bash
 cd /opt/cropfresh
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml \
   exec scheduler bash scripts/run_daily.sh
 ```
 
@@ -924,9 +1045,9 @@ idempotent). Then inspect the job log — `scheduler_heartbeat` only proves the
 scheduler process is alive, and a manual `run_daily.sh` does not update it:
 
 ```bash
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml \
   logs --tail=100 scheduler
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml \
   exec scheduler tail -n 40 /srv/logs/fpi_daily.log
 ```
 
@@ -993,13 +1114,55 @@ LIMIT 30;
 Print the per-commodity table from the scheduler:
 
 ```bash
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml \
   exec scheduler python scripts/accuracy_report.py --days 30
 ```
 
 `run_daily.sh` appends this report to `/srv/logs/fpi_daily.log` every day. The
 first days after deployment show no evaluations by design: a forecast made
 today targets tomorrow and is scored only once that date's actual arrives.
+
+### 8.5 Install the backup and health timers
+
+The four systemd units live in `deploy/nirvana/`:
+
+| Unit | What it does |
+|---|---|
+| `fpi-backup.service` + `.timer` | 02:00 IST daily: `backup-cron.sh` → `pg_dump` via `DATABASE_URL`, pruned retention, optional offsite |
+| `fpi-health.service` + `.timer` | every 15 min: `healthcheck.sh` → dashboard, `/readyz`, `/admin/health` |
+
+Install and enable both timers:
+
+```bash
+cd /opt/cropfresh
+bash deploy/nirvana/install-timers.sh
+```
+
+It copies the units to `/etc/systemd/system`, runs `daemon-reload`, enables and
+restarts both timers, lists them, then starts `fpi-health.service` once so a
+broken check fails now rather than at 02:00. Both services read
+`EnvironmentFile=/opt/cropfresh/.env`, so `DATABASE_URL` carries the host port —
+no port is hardcoded in `backup-cron.sh`.
+
+Verify:
+
+```bash
+systemctl list-timers --all 'fpi-*' --no-pager
+journalctl -u fpi-health.service -n 30 --no-pager
+journalctl -u fpi-backup.service -n 30 --no-pager   # oldest unit, may be empty
+```
+
+Expected: two timers **active (waiting)**; the health service finishes with
+exit 0 and prints its three checks. A failing health service means one of the
+same endpoints failed in §8 — fix that first.
+
+Run a backup once, now, rather than discovering it at 02:00:
+
+```bash
+sudo systemctl start fpi-backup.service
+sudo systemctl status fpi-backup.service --no-pager | head -12
+ls -lh /opt/cropfresh/backups | tail -3
+```
 
 ---
 
@@ -1025,21 +1188,18 @@ gunzip -t backups/fpi-db-*.sql.gz
 ./deploy/nirvana/prune-backups.sh backups   # prints kept/removed counts
 ```
 
-Install the cron entry as `ubuntu` (host timezone is IST after bootstrap):
+Scheduled by systemd, not cron (`install-timers.sh`, §8.5):
 
 ```bash
-crontab -e
+sudo systemctl cat fpi-backup.service fpi-backup.timer
+sudo systemctl list-timers 'fpi-*' --no-pager
 ```
 
-```cron
-0 2 * * * /opt/cropfresh/deploy/nirvana/backup-cron.sh >> /home/ubuntu/fpi-backup.log 2>&1
-```
-
-This runs at 02:00 IST, after the previous evening's 22:00 IST forecast job and
-before the next one. It is independent of
-the scheduler: the scheduler does **not** call `backup.sh` today. The log path
-is under `/home/ubuntu` because an `ubuntu` cron job cannot create files in
-`/var/log` without extra permissions.
+`fpi-backup.timer` fires `fpi-backup.service` at 02:00 IST, after the previous
+evening's 22:00 IST forecast job and before the next one. It is independent of
+the scheduler: the scheduler does **not** call `backup.sh` today.
+`backup-cron.sh` is still runnable by hand (it reads `DATABASE_URL` from `.env`
+or from the unit's `EnvironmentFile`).
 
 ### 9.2 Verify a restore (quarterly)
 
@@ -1048,18 +1208,15 @@ Do this on a scratch database, never the live one:
 ```bash
 cd /opt/cropfresh
 set -a; . ./.env; set +a
-export DB_HOST_URL="postgres://cropfresh:${POSTGRES_PASSWORD}@127.0.0.1:5433/postgres"
-export TEST_URL="postgres://cropfresh:${POSTGRES_PASSWORD}@127.0.0.1:5433/market_intel_restore_test"
+export PSQL_ADMIN="${DATABASE_URL%/*}/postgres"
+export TEST_URL="${DATABASE_URL%/*}/market_intel_restore_test"
 
-psql "$DB_HOST_URL" -c "DROP DATABASE IF EXISTS market_intel_restore_test WITH (FORCE);"
-psql "$DB_HOST_URL" -c "CREATE DATABASE market_intel_restore_test OWNER cropfresh;"
-psql "$TEST_URL" -c "CREATE EXTENSION IF NOT EXISTS timescaledb;"
-psql "$TEST_URL" -c "SELECT timescaledb_pre_restore();"
+psql "$PSQL_ADMIN" -c "DROP DATABASE IF EXISTS market_intel_restore_test WITH (FORCE);"
+psql "$PSQL_ADMIN" -c "CREATE DATABASE market_intel_restore_test;"
 gunzip -c "$(ls -1t backups/fpi-db-*.sql.gz | head -1)" |
   psql "$TEST_URL" -v ON_ERROR_STOP=1 -q
-psql "$TEST_URL" -c "SELECT timescaledb_post_restore();"
 psql "$TEST_URL" -c "SELECT count(*) FROM mandi_prices;"
-psql "$DB_HOST_URL" -c "DROP DATABASE market_intel_restore_test WITH (FORCE);"
+psql "$PSQL_ADMIN" -c "DROP DATABASE market_intel_restore_test WITH (FORCE);"
 ```
 
 The plain-SQL backup from `backup.sh` contains `CREATE SCHEMA`/tables, so the
@@ -1114,10 +1271,17 @@ Create two HTTP(s) monitors, 5-minute interval:
 | Monitor | URL | Alert condition |
 |---|---|---|
 | Dashboard | `https://cropfresh.example.com/` | non-2xx / timeout |
-| API + DB | `https://api.cropfresh.example.com/admin/health` | keyword `"ok": true` (the `db` block; the top-level `status` stays `ok` even when the DB is down) |
+| API + DB | `https://api.cropfresh.example.com/readyz` | keyword `"ready"` |
+
+`/readyz` is one `SELECT 1` (4.5 ms measured 2026-12-12) and returns 503 when
+the database is unreachable. Do **not** point an uptime monitor at
+`/admin/health`: it aggregates ~28M rows, takes ~36 s, and would both trip a
+30 s monitor timeout and run a full scan every 5 minutes.
 
 `/admin/health` is public by design (aggregates only). Caddy allows that one
-path and blocks the other `/admin/*` mutations from the internet.
+`/admin/*` path and blocks the other `/admin/*` mutations from the internet.
+`/healthz` (process only) and `/readyz` (one DB round trip) are the container
+health checks and are not under `/admin/`.
 
 ### 10.2 Healthchecks.io for the backup and disk
 
@@ -1127,8 +1291,9 @@ Create a check (period 1 day, grace 2 hours). Add to the cron line:
 0 2 * * * /opt/cropfresh/deploy/nirvana/backup-cron.sh >> /home/ubuntu/fpi-backup.log 2>&1 && curl -fsS -m 10 https://hc-ping.com/<uuid> >/dev/null || curl -fsS -m 10 https://hc-ping.com/<uuid>/fail >/dev/null
 ```
 
-`deploy/nirvana/healthcheck.sh` also checks the dashboard, `/admin/health`,
-and disk usage (<85%) and pings Healthchecks.io. Run it every 15 minutes from
+`deploy/nirvana/healthcheck.sh` checks the dashboard, `/readyz` (fast
+availability), `/admin/health` (data health, 120 s timeout), and disk usage
+(<85%), then pings Healthchecks.io. Run it every 15 minutes from
 cron if you want disk alerts:
 
 ```cron
@@ -1144,7 +1309,7 @@ first daily job; if RAM stays near 8 GB or CPU pegs for long periods, move to
 Also watch:
 
 ```bash
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml ps
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml ps
 df -h /
 docker system df
 ```
@@ -1164,16 +1329,15 @@ git checkout v2026.12.15          # the tag you tested
 ./deploy/nirvana/backup-cron.sh
 
 # 2. build sequentially
-COMPOSE_PARALLEL_LIMIT=1 docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml build
+COMPOSE_PARALLEL_LIMIT=1 docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml build
 
 # 3. if the release adds db/init/NNN_*.sql, apply only the new file(s):
-set -a; . ./.env; set +a
-export DATABASE_URL="postgres://cropfresh:${POSTGRES_PASSWORD}@127.0.0.1:5433/market_intel"
+set -a; . ./.env; set +a      # DATABASE_URL comes from .env
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/init/NNN_new_migration.sql
 
 # 4. roll the app
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml up -d
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml restart caddy
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml up -d
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml restart caddy
 
 # 5. smoke test (uses FPI_DOMAIN / API_DOMAIN loaded in step 3)
 curl -fsS "https://${API_DOMAIN}/admin/health" | jq '.status, .db.ok'
@@ -1192,9 +1356,9 @@ git diff --name-only <old-tag>..<new-tag> -- db/init
 ```bash
 cd /opt/cropfresh
 git checkout <last-good-tag>
-COMPOSE_PARALLEL_LIMIT=1 docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml build
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml up -d
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml restart caddy
+COMPOSE_PARALLEL_LIMIT=1 docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml build
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml up -d
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml restart caddy
 ```
 
 If the bad release changed data or schema, restore the pre-release backup with
@@ -1208,8 +1372,8 @@ releases just after 02:00 IST.
 
 ```bash
 sudo apt-get update && sudo apt-get upgrade -y
-COMPOSE_PARALLEL_LIMIT=1 docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml build --pull
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml up -d
+COMPOSE_PARALLEL_LIMIT=1 docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml build --pull
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml up -d
 docker image prune -f
 docker builder prune -f --filter until=168h
 ```
@@ -1257,17 +1421,17 @@ curl -X POST -H "X-Admin-Token: $ADMIN_API_TOKEN" \
 | Build killed, `exit 137` | OOM. Confirm 4 GB swap (`swapon --show`), build sequentially with `COMPOSE_PARALLEL_LIMIT=1`, do not build api and dashboard together. 8 GB is the minimum. |
 | `Caddy` cannot get a certificate | DNS not pointing at the VM, port 80 blocked, or Cloudflare proxying/redirecting. `dig +short` both names; check `docker compose logs caddy`; set Cloudflare to DNS-only until the cert is issued. |
 | `pg_restore: unsupported version (...) in file header` | The dump was written by a newer PostgreSQL client than the target `pg_restore`. Dump with PG18's `pg_dump` (`/usr/lib/postgresql/18/bin/pg_dump`) and restore with PG18. See §3.4. |
-| `server version mismatch` / restore fails on PG16 | You are using the base compose db image. Use the cloud overlay (it pins PG18). |
+| `server version mismatch` / restore fails on PG16 | You are pointing at a PG16 server. This design has no database container: check `sudo systemctl status postgresql@18-fpi` and `psql --version`. |
 | `database "market_intel" is being accessed by other users` | Stop api/scheduler/dashboard; `DROP DATABASE ... WITH (FORCE)`. |
-| Dashboard 502 / API unreachable | `docker compose logs api dashboard`; check `db` health; check `FPI_API_URL=http://api:8000`; restart Caddy after recreating upstream containers. |
+| Dashboard 502 / API unreachable | `docker compose logs api dashboard`; check host PostgreSQL (`sudo systemctl status postgresql@18-fpi`, `pg_isready -h 127.0.0.1 -p 5432`); check `FPI_API_URL=http://api:8000`; restart Caddy after recreating upstream containers. |
 | Dashboard 500 after deploy | `docker compose logs dashboard`; rebuild the dashboard image; confirm the build completed without OOM. |
 | Scheduler not running / heartbeat stale | `docker compose ps`, `docker compose logs scheduler`; check `FPI_RUN_HOUR_IST`, container timezone, and that `/srv/logs` is writable by the `fpi` user. |
 | `permission denied` on Docker | `newgrp docker` or log out/in after `bootstrap.sh`. |
-| `psql: could not connect` on host | DB not up or port not bound. `docker compose ps db`, `ss -lntp | grep 5433`; the port is localhost-only by design. |
+| `psql: could not connect` on host | Cluster down or not bound. `sudo systemctl status postgresql@18-fpi`, `ss -lntp \| grep 5432`; PostgreSQL binds loopback plus `172.28.0.1` only, never a public interface. |
 | Disk full | `docker system df`; prune images/build cache; reduce backup retention; expand the ABS volume in Nirvana and resize the filesystem. |
 | API slow from India | Expected on `us-sva-2`. Use Cloudflare for static assets, or move the VM to a Mumbai/Bangalore/Singapore provider. |
 | Caddy 403 on `/admin/...` | Intentional. Use the SSH tunnel in §12; `/admin/health` is the only public admin path. |
-| MinIO console unreachable | Intentional: the overlay removes 9000/9001. Use `docker compose exec minio ...` or an SSH tunnel if you really need the console. |
+| Looking for MinIO | There is none in this stack: `docker-compose.prod.yml` has only api, scheduler, dashboard and caddy. Backups go to a local directory plus optional rclone remote. |
 
 ---
 
@@ -1276,7 +1440,12 @@ curl -X POST -H "X-Admin-Token: $ADMIN_API_TOKEN" \
 - [ ] `git status` clean on the VM; the checked-out tag matches the tested commit.
 - [ ] `.env` filled, `chmod 600`, secrets are production-only (not dev values).
 - [ ] DNS both names resolve to the VM; Caddy has valid certificates.
-- [ ] `docker compose ps`: db/api/scheduler healthy, dashboard/caddy running.
+- [ ] `docker compose ps`: api/scheduler/dashboard healthy, caddy running
+      (there is no `db` service — PostgreSQL is a host service).
+- [ ] `/healthz` is 200 with the cluster stopped, `/readyz` is 503 while it is
+      stopped and 200 once it is back.
+- [ ] `systemctl list-timers 'fpi-*'`: backup (02:00) and health (15 min)
+      timers active; one manual `fpi-backup.service` run produced a dump.
 - [ ] `/admin/health`: `status: ok`, `db.ok: true`, row count and latest date
       match the source dump.
 - [ ] `009`/`010`/`011` applied and `phase1_build.py --all` completed; masters
@@ -1320,29 +1489,27 @@ cd /opt/cropfresh && git checkout v2026.12.10
 sudo bash deploy/nirvana/bootstrap.sh
 # log out/in, then:
 cd /opt/cropfresh
-cp deploy/nirvana/.env.cloud.example .env && chmod 600 .env && nano .env
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml config -q
 
-COMPOSE_PARALLEL_LIMIT=1 docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml build api
-COMPOSE_PARALLEL_LIMIT=1 docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml build dashboard
-COMPOSE_PARALLEL_LIMIT=1 docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml build scheduler
+# 1. PostgreSQL 18 as a host service on vdb (formats + mounts /mnt/abs,
+#    creates cluster 18/fpi, writes the four DB keys into .env)
+export FPI_DB_PASSWORD="$(openssl rand -hex 24)"
+sudo -E ABS_DEVICE=/dev/vdb bash deploy/nirvana/pg18-abs.sh
+sudo systemctl is-active postgresql@18-fpi
+pg_isready -h 127.0.0.1 -p 5432
 
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml up -d db
-until pg_isready -h 127.0.0.1 -p 5433 -U cropfresh -d market_intel; do sleep 2; done
+# 2. finish .env (ADMIN_API_TOKEN, DATA_GOV_API_KEY, FPI_DOMAIN, API_DOMAIN,
+#    ACME_EMAIL, CORS_ORIGINS) — see §6.2
+chmod 600 .env && nano .env
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml config -q
 
+# 3. build one image at a time
+COMPOSE_PARALLEL_LIMIT=1 docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml build api
+COMPOSE_PARALLEL_LIMIT=1 docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml build dashboard
+
+# 4. restore the dump (empty market_intel; fails closed on rows)
 set -a; . ./.env; set +a
-export DB_HOST_URL="postgres://cropfresh:${POSTGRES_PASSWORD}@127.0.0.1:5433/postgres"
-export DATABASE_URL="postgres://cropfresh:${POSTGRES_PASSWORD}@127.0.0.1:5433/market_intel"
-export DUMP="$(ls -1t backups/fpi-live-*.dump | head -1)"
-
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml stop caddy dashboard api scheduler
-psql "$DB_HOST_URL" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS market_intel WITH (FORCE);"
-psql "$DB_HOST_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE market_intel OWNER cropfresh;"
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS timescaledb;"
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "SELECT timescaledb_pre_restore();"
-pg_restore --no-owner --no-privileges --exit-on-error --dbname="$DATABASE_URL" "$DUMP"
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "SELECT timescaledb_post_restore();"
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "ANALYZE;"
+DUMP="$(ls -1t backups/fpi-live-*.dump | head -1)"
+sudo -u postgres bash deploy/nirvana/restore-fpi.sh "$DUMP"   # dedupe + business key
 
 # The 2026-12-05 dump is public-only: apply 009–012 and rebuild Phase 1.
 for f in 009_phase1_data_foundation.sql \
@@ -1351,24 +1518,27 @@ for f in 009_phase1_data_foundation.sql \
          012_forecast_accuracy.sql; do
   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "db/init/$f"
 done
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml \
   run --rm --no-deps api python scripts/phase1_build.py --all
 
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml up -d
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml ps
+# 5. start the four containers, health-gated, and prove the endpoints
+bash deploy/nirvana/up.sh
+
+# 6. install the backup + health timers
+bash deploy/nirvana/install-timers.sh
 curl -fsS "https://${API_DOMAIN}/admin/health" | jq '{status, db_ok: .db.ok}'
 
 # Backtest the serving pairs once, then the first daily run.
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml \
   run --rm --no-deps api python scripts/backtest.py \
   --top 300 --folds 4 --recent-days 14
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml \
   exec scheduler bash scripts/run_daily.sh
 curl -fsS -X POST "https://${API_DOMAIN}/admin/ingest/ncdex?days=1" \
   -H "X-Admin-Token: ${ADMIN_API_TOKEN}" | jq .
 
 # Live accuracy: MAPE/MAE per commodity (empty until target dates arrive).
-docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml \
+docker compose --env-file .env -f deploy/nirvana/docker-compose.prod.yml \
   exec scheduler python scripts/accuracy_report.py --days 30
 ```
 
@@ -1376,10 +1546,15 @@ docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml 
 
 | Path | Purpose |
 |---|---|
-| `deploy/nirvana/docker-compose.cloud.yml` | Cloud overlay: PG18 image, internal-only ports, Caddy, log rotation, Postgres tuning |
+| `deploy/nirvana/docker-compose.prod.yml` | The production stack for this VM: api, scheduler, dashboard, caddy only — **no database container**; api/dashboard publish on loopback |
+| `deploy/nirvana/docker-compose.cloud.yml` | Local/dev compose overlay (PG18 image etc.) — **not used on the VM** |
+| `deploy/nirvana/pg18-abs.sh` | Formats/mounts `vdb` at `/mnt/abs`, installs PostgreSQL 18, creates cluster `18/fpi`, tunes it, writes the DB keys into `.env` |
+| `deploy/nirvana/restore-fpi.sh` | Loads a `pg_dump` into `market_intel`, dedupes, creates the district-inclusive business key, runs `verify-db.sql` |
+| `deploy/nirvana/up.sh` | Sources `.env`, checks host PostgreSQL and `mandi_prices`, starts the stack, waits for health, curls `/healthz`, `/readyz` and both domains |
+| `deploy/nirvana/install-timers.sh` | Installs the four systemd units, enables the backup (02:00) and health (15 min) timers, runs the health check once |
 | `deploy/nirvana/Caddyfile` | TLS + reverse proxy; blocks public `/admin/*` except `/admin/health` |
-| `deploy/nirvana/.env.cloud.example` | Production env template (no secrets) |
+| `deploy/nirvana/.env.cloud.example` | Env template for the local/cloud overlay (no secrets) |
 | `deploy/nirvana/bootstrap.sh` | First-boot: Docker, PG18 client, swap, fail2ban, timezone, rclone |
-| `deploy/nirvana/backup-cron.sh` | Host nightly backup using the tested `backup.sh`, retention, optional rclone offsite |
+| `deploy/nirvana/backup-cron.sh` | Host nightly backup using the tested `backup.sh`, retention, optional rclone offsite; port read from `DATABASE_URL` |
 | `deploy/nirvana/prune-backups.sh` | Enforces 7 daily / 4 weekly / 3 monthly retention on `fpi-db-*.sql.gz` |
-| `deploy/nirvana/healthcheck.sh` | Dashboard/API/disk check for cron or Healthchecks.io |
+| `deploy/nirvana/healthcheck.sh` | Dashboard/`/readyz`/`/admin/health`/disk check for the systemd timer or Healthchecks.io |

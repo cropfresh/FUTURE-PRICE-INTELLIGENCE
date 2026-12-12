@@ -7,6 +7,12 @@ services/dashboard/.next/
 services/dashboard/node_modules/
 # env
 .env
+.env.*
+!.env.example
+!deploy/nirvana/.env.cloud.example
+# database dumps (never commit data)
+*.dump
+*.sql.gz
 # local logs
 *.log
 

@@ -4,8 +4,8 @@
 #   docker compose -f docker-compose.yml -f deploy/nirvana/docker-compose.cloud.yml up -d
 #
 # What this overlay changes:
-#   * pins the database to PostgreSQL 18 + TimescaleDB 2.32.1 (the live DB is
-#     PG 18; the base compose file's pg16 image cannot restore a PG 18 dump)
+#   * pins the database to plain PostgreSQL 18 (no TimescaleDB: the FPI schema is
+#     plpgsql-only; the base compose file's pg16 image cannot restore a PG 18 dump)
 #   * removes every published host port except Caddy 80/443 plus the
 #     localhost-only API (127.0.0.1:8000, for the admin SSH tunnel) and DB
 #     (127.0.0.1:5433, for psql/backups) ports
@@ -26,7 +26,9 @@ services:
   db:
     # The dump is taken from the live PostgreSQL 18 cluster (pg_dump 18).
     # Restoring it into pg16 is not supported; this image must match.
-    image: timescale/timescaledb:2.32.1-pg18
+    # Plain PostgreSQL, no TimescaleDB: hypertables are optional in the schema
+    # (db/init guards them) and the hosted design does not use them.
+    image: postgres:18-alpine
     shm_size: 1gb
     command:
       - postgres

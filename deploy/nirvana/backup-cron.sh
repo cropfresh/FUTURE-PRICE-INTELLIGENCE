@@ -29,11 +29,22 @@ if [ -f ./.env ]; then
     set +a
 fi
 
-export DATABASE_URL="${DATABASE_URL:-postgres://cropfresh:${POSTGRES_PASSWORD}@127.0.0.1:5433/market_intel}"
+# Port comes from DATABASE_URL (written by pg18-abs.sh). The cloud VM runs
+# PostgreSQL 18 on the host at 127.0.0.1:5432; a dev laptop may use another
+# port. Never hardcode either.
+: "${DATABASE_URL:?DATABASE_URL is not set - source /opt/cropfresh/.env}"
+db_authority="${DATABASE_URL#*://}"
+db_authority="${db_authority%%/*}"
+db_hostport="${db_authority##*@}"
+DB_HOST="${db_hostport%:*}"
+DB_PORT="${db_hostport##*:}"
+[ "$DB_HOST" != "$db_hostport" ] || DB_HOST=127.0.0.1
+case "$DB_PORT" in '' | *[!0-9]*) DB_PORT=5432 ;; esac
+DB_NAME="${POSTGRES_DB:-market_intel}"
 export FPI_BACKUP_DIR="${FPI_BACKUP_DIR:-$APP_DIR/backups}"
 
-pg_isready -q -h 127.0.0.1 -p 5433 -d market_intel || {
-    echo "database is not reachable on 127.0.0.1:5433" >&2
+pg_isready -q -h "$DB_HOST" -p "$DB_PORT" -d "$DB_NAME" || {
+    echo "database is not reachable on ${DB_HOST}:${DB_PORT}" >&2
     exit 1
 }
 
