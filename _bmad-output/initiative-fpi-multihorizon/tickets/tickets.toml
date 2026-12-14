@@ -1,0 +1,66 @@
+# Children of initiative-fpi-multihorizon, in build order (= PRD phases A–F, prd §4, D1).
+# Split adopted verbatim from the initiative Capabilities table (epic map): CAP-1..CAP-6 → six epics.
+# tickets.py ignores unknown keys.
+
+[[epic]]
+id = 1
+slug = "epic-data-truth"
+title = "Data truth and ingestion continuity"
+description = "Every scored forecast carries percent error, signed bias, direction and horizon bucket, and the marts, gap ledger and daily aggregates reconcile to the canonical price store. A reproducible diagnostic names the measured cause of the live-versus-backtest divergence."
+covers = ["CAP-1"]
+okrs = ["OKR-2", "OKR-3", "OKR-4"]
+
+[[epic]]
+id = 2
+slug = "epic-entity-signals"
+title = "Entity hierarchy and leakage-safe signals"
+description = "Commodities and mandis become first-class links carrying storability and maximum horizon, and every calendar, crop-season, gap-age, MSP, weather and futures signal is anchored on or before the origin date. A feature dated after the origin fails the build, and a missing arrival stays NULL with its own presence flag."
+covers = ["CAP-2"]
+okrs = ["OKR-3", "OKR-1"]
+after = [{ epic = 1, needs = "the reconciled canonical store and the classified gap ledger the gap-age signal reads" }]
+
+[[epic]]
+id = 3
+slug = "epic-horizon-engine"
+title = "Multi-horizon forecasting engine"
+description = "Each of the seven horizons is served by a model trained directly on that horizon and chosen per entity and horizon as the lowest-error candidate on out-of-time walk-forward splits, with a recorded champion and a P10–P90 band on every served pair."
+covers = ["CAP-3"]
+okrs = ["OKR-1", "OKR-6"]
+after = [
+  { epic = 1, needs = "the honest evaluation record (error, bias, direction, horizon bucket) champion accuracy is scored against" },
+  { epic = 2, needs = "the leakage-safe feature store anchored to the origin date" },
+]
+
+[[epic]]
+id = 4
+slug = "epic-horizon-policy"
+title = "Horizon policy and calibrated gates"
+description = "The flat 12 % gate and the 30-day cap give way to per-horizon, per-crop-class accuracy floors and a 180-day maximum, stated identically in code, configuration and the governing documents. A perishable beyond its safe horizon is refused with its reason instead of silently forecast."
+covers = ["CAP-4"]
+okrs = ["OKR-1"]
+after = [{ epic = 3, needs = "the walk-forward benchmark with per-horizon error for every model family" }]
+
+[[epic]]
+id = 5
+slug = "epic-api-contract"
+title = "API and dashboard contract"
+description = "The forecast, commodity, accuracy and health endpoints answer the documented contract with support status, interval, champion and as-of date, and the dashboard offers 7-day through 6-month horizon selection with bands and per-horizon accuracy."
+covers = ["CAP-5"]
+okrs = ["OKR-5"]
+after = [
+  { epic = 3, needs = "P10–P90 quantiles and the recorded champion per entity and horizon" },
+  { epic = 4, needs = "the support and refusal decision each horizon and crop class returns" },
+]
+
+[[epic]]
+id = 6
+slug = "epic-verification"
+title = "Verification and closeout"
+description = "Leakage, API-contract, unit and walk-forward checks pass for every phase, and the closeout report carries the dataset counts, the model-by-horizon benchmark and the endpoint status. No test debris or orphaned process is left behind."
+covers = ["CAP-6"]
+okrs = ["OKR-1", "OKR-5"]
+after = [
+  { epic = 1, needs = "the reconciled dataset counts it reports" },
+  { epic = 3, needs = "the model-by-horizon benchmark table it reports" },
+  { epic = 5, needs = "the documented endpoints it exercises" },
+]
