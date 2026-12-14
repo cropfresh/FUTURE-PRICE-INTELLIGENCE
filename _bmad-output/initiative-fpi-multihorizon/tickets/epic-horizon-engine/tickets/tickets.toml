@@ -1,0 +1,38 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Seven direct per-horizon models, each benchmarked against naive baselines on the same folds"
+description = "Walk-forward folds are built on calendar time for every evaluated entity, seven horizons are trained each as a direct model on its own target, and each is scored against the naive and seasonal-naive baselines on identical folds."
+verify = "The walk-forward benchmark prints per-horizon MAPE for all seven horizons and both naive baselines on identical folds, and every evaluated entity is selected by the continuity bar rather than by lifetime row count; pytest services/forecast/tests/test_phase3_models.py and test_phase3_backtest.py pass."
+covers = ["REQ-20", "REQ-21", "REQ-22"]
+after = []
+hitl = false
+risk = "high"
+references = ["_bmad-output/initiative-fpi-multihorizon/model-portfolio.md", "services/forecast/app/forecasting/engine.py", "services/forecast/app/forecasting/series.py"]
+refine = false
+
+[[entry]]
+id = 2
+type = "story"
+title = "Every served pair carries P10 to P90 and reconciles to its parent aggregate"
+description = "Every served entity and horizon emits a point forecast with P10 and P90 quantiles ordered around it, and entity forecasts reconcile to their district and commodity aggregates within a stated tolerance."
+verify = "Every served pair carries P10, P50 and P90 with P10 at or below P50 at or below P90, and reconciled parent forecasts match their children within the stated tolerance; pytest services/forecast/tests/test_phase3_persist.py passes."
+covers = ["REQ-23", "REQ-24"]
+after = [1]
+hitl = false
+risk = "high"
+references = ["services/forecast/app/forecasting/engine.py", "_bmad-output/initiative-fpi-multihorizon/api-contract.md"]
+refine = false
+
+[[entry]]
+id = 3
+type = "story"
+title = "A champion chosen out of time, or the naive baseline served instead"
+description = "Each entity and horizon carries the lowest-error candidate on out-of-time walk-forward validation, and a pair whose best candidate does not beat its naive baseline is served the baseline with that choice recorded."
+verify = "The champion registry lists a champion for every served pair, each chosen on out-of-time folds, and a pair whose best candidate loses to its naive baseline is served the baseline with the choice recorded; pytest services/forecast/tests/test_phase3_models.py passes."
+covers = ["REQ-25", "REQ-26"]
+after = [1, 2]
+hitl = false
+risk = "high"
+references = ["services/forecast/app/forecasting/selection.py", "_bmad-output/initiative-fpi-multihorizon/model-portfolio.md"]
+refine = false

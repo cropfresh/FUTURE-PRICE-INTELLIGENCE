@@ -23,6 +23,10 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
 
+import pytest  # noqa: E402
+
+pytestmark = pytest.mark.live  # reads the real dev Postgres on DATABASE_URL
+
 client = TestClient(app)
 
 

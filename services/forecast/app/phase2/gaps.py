@@ -102,35 +102,40 @@ def refresh(conn, run_id: str) -> Counter:
     """Rebuild the gap ledger. Idempotent: the table is derived."""
     stats = Counter()
     day_class = day_classes(conn)
-    with conn.cursor() as cur:
-        cur.execute(GAPS_SQL)
+    # One explicit transaction: tmp_series_gaps is ON COMMIT DROP and the
+    # server-side cursor needs a transaction block, while the app connection
+    # is autocommit — without this the temp table is dropped before the read
+    # starts and the DELETE below has already committed.
+    with conn.transaction():
+        with conn.cursor() as cur:
+            cur.execute(GAPS_SQL)
 
-    insert_cur = conn.cursor()
-    insert_cur.execute("DELETE FROM market_intel.calendar_gaps")
-    batch = []
-    with conn.cursor(name="phase2_gaps") as read_cur:
-        read_cur.itersize = BATCH
-        read_cur.execute(
-            """SELECT state_name, district_name, market_name, commodity_name,
-                      gap_start, gap_end
-                 FROM tmp_series_gaps
-                ORDER BY commodity_name, state_name, market_name, gap_start"""
-        )
-        for state_name, district, market, commodity, gap_start, gap_end in read_cur:
-            for start, end, cls, covered, evidence in classify(
-                    gap_start, gap_end, day_class):
-                days = end.toordinal() - start.toordinal() + 1
-                batch.append((state_name, district, market, commodity, start,
-                              end, days, cls, evidence or NO_EVIDENCE, covered,
-                              run_id))
-                stats[cls] += 1
-                stats[f"{cls}_days"] += days
-                if len(batch) >= BATCH:
-                    insert_cur.executemany(INSERT_SQL, batch)
-                    batch.clear()
-    if batch:
-        insert_cur.executemany(INSERT_SQL, batch)
-    insert_cur.close()
+        insert_cur = conn.cursor()
+        insert_cur.execute("DELETE FROM market_intel.calendar_gaps")
+        batch = []
+        with conn.cursor(name="phase2_gaps") as read_cur:
+            read_cur.itersize = BATCH
+            read_cur.execute(
+                """SELECT state_name, district_name, market_name, commodity_name,
+                          gap_start, gap_end
+                     FROM tmp_series_gaps
+                    ORDER BY commodity_name, state_name, market_name, gap_start"""
+            )
+            for state_name, district, market, commodity, gap_start, gap_end in read_cur:
+                for start, end, cls, covered, evidence in classify(
+                        gap_start, gap_end, day_class):
+                    days = end.toordinal() - start.toordinal() + 1
+                    batch.append((state_name, district, market, commodity, start,
+                                  end, days, cls, evidence or NO_EVIDENCE, covered,
+                                  run_id))
+                    stats[cls] += 1
+                    stats[f"{cls}_days"] += days
+                    if len(batch) >= BATCH:
+                        insert_cur.executemany(INSERT_SQL, batch)
+                        batch.clear()
+        if batch:
+            insert_cur.executemany(INSERT_SQL, batch)
+        insert_cur.close()
     stats["gaps"] = stats["upstream_gap"] + stats["ingest_gap"]
     stats["gap_days"] = stats["upstream_gap_days"] + stats["ingest_gap_days"]
     return stats

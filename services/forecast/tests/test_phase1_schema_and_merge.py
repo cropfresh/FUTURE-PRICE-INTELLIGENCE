@@ -18,6 +18,10 @@ import psycopg
 
 from app.config import DATABASE_URL
 
+import pytest
+
+pytestmark = pytest.mark.live  # reads the real dev Postgres on DATABASE_URL
+
 # Business key: the same mandi name can legitimately occur in several districts
 # (e.g. Gazipur in both Hapur and Ghazipur), so the key includes state and
 # district — matching uq_mandi_price_record and the anti-join in

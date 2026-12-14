@@ -1,0 +1,51 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Every scored forecast carries its error, bias, direction and bucket"
+description = "Scoring persists percent error, signed bias, direction and lead-days bucket on every scored forecast and re-derives them for rows missing one, with a person approving the live repair write."
+verify = "Run services/forecast/lab/eval_forensics.py against the live database: it prints the four-field population share, the residual NULL count and the named divergence cause; pytest services/forecast/tests/test_accuracy_gates.py -k EvaluationLeadAndBias passes."
+covers = ["REQ-01", "REQ-02", "REQ-03"]
+after = []
+hitl = true
+risk = "high"
+references = ["_bmad-output/initiative-fpi-multihorizon/prd-multihorizon-forecasting.md", "services/forecast/lab/eval_forensics.py", "docs/forecast/live_monitoring.md"]
+refine = false
+
+[[entry]]
+id = 2
+type = "story"
+title = "One canonical row per mandi-day, every spelling resolved"
+description = "Every raw market, district, state and commodity spelling resolves to one canonical identity, duplicate business keys collapse to one price row with provenance recorded, and a person approves the collapse write."
+verify = "The duplicate-key count query against the canonical store returns 0, the unmapped-spelling report lists only names with an owner decision, and pytest services/forecast/tests/test_phase2_canonicalization.py plus test_phase_k2_identity.py pass."
+covers = ["REQ-04", "REQ-05", "REQ-06"]
+after = []
+hitl = true
+risk = "high"
+references = ["_bmad-output/initiative-fpi-multihorizon/prd-multihorizon-forecasting.md", "db/migrations/020_market_identity.up.sql", "db/migrations/021_commodity_identity.up.sql"]
+refine = false
+
+[[entry]]
+id = 3
+type = "story"
+title = "Every missing day is a classified gap and the continuity SLI reports it"
+description = "Each calendar day a series should report and does not becomes a gap row carrying its class and age, and a daily continuity SLI reports coverage over the top-200 series with its unclassified residue."
+verify = "Run the ledger build twice in dry-run and confirm the second writes nothing, then read the continuity SLI and confirm it reports the top-200 denominator and the unclassified residue as a number; pytest services/forecast/tests/test_phase1_dq.py passes."
+covers = ["REQ-07", "REQ-09"]
+after = [1]
+hitl = true
+risk = "high"
+references = ["db/migrations/018_gap_classification.up.sql", "docs/forecast/live_monitoring.md"]
+refine = false
+
+[[entry]]
+id = 4
+type = "story"
+title = "Marts reconcile to the canonical store and every accuracy figure states its freshness"
+description = "Every mart and aggregate reconciles to the canonical price store, farmer-facing reads come from that store only, and every published accuracy figure states its data date, completeness and stale flag."
+verify = "The reconciliation query returns zero differing rows per mart, and the accuracy read returns its data date, scored and unscored counts and a stale flag instead of a live label; pytest services/forecast/tests/test_market_api.py -k accuracy passes."
+covers = ["REQ-08", "REQ-10", "REQ-11"]
+after = [1, 2]
+hitl = false
+risk = "medium"
+references = ["_bmad-output/initiative-fpi-multihorizon/api-contract.md", "services/forecast/app/market.py", "docs/forecast/live_monitoring.md"]
+refine = false

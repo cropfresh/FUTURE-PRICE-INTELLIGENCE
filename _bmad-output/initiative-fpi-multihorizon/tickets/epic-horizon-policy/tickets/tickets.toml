@@ -1,0 +1,25 @@
+[[entry]]
+id = 1
+type = "story"
+title = "A 180-day cap and crop-class ceilings that refuse with a reason"
+description = "The platform caps advisory forecasts at 180 days and refuses a longer request, and refuses horizons beyond 30 days for a commodity whose historical error exceeds its perishable ceiling, each refusal naming its reason."
+verify = "A 181-day request is refused with a named reason while a 180-day request is served, and a perishable whose error exceeds its ceiling is refused beyond 30 days; pytest services/forecast/tests/test_market_api.py -k horizon passes."
+covers = ["REQ-27", "REQ-28"]
+after = []
+hitl = false
+risk = "medium"
+references = ["_bmad-output/initiative-fpi-multihorizon/horizon-policy.md", "services/forecast/app/config.py"]
+refine = false
+
+[[entry]]
+id = 2
+type = "story"
+title = "Floors derived from the benchmark, unsupported marking, and one stated policy"
+description = "A published accuracy floor per horizon and crop class is derived from the walk-forward benchmark and applied to every served forecast, a forecast missing its floor is marked unsupported, and code, configuration and the governing documents state the same cap and floors."
+verify = "The published floors match the walk-forward benchmark table, a forecast missing its floor is marked unsupported rather than supported, and AGENTS.md, the prd and horizon-policy.md state the same cap and floors; pytest services/forecast/tests/test_accuracy_gates.py passes."
+covers = ["REQ-29", "REQ-30", "REQ-31"]
+after = [1]
+hitl = true
+risk = "medium"
+references = ["_bmad-output/initiative-fpi-multihorizon/horizon-policy.md", "AGENTS.md", "services/forecast/app/forecasting/selection.py"]
+refine = false

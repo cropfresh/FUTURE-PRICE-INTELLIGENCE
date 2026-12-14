@@ -46,12 +46,12 @@ A farmer or analyst asks for a commodity and mandi at any of the seven horizons 
 
 | ID | Capability / Workstream | Owning Children | OKRs Moved |
 | --- | --- | --- | --- |
-| CAP-1 | Data truth and ingestion continuity: evaluation integrity, identity and duplicates, gap ledger, store reconciliation, continuity SLI, canonical read paths (Phase A) | `epic-data-truth` (to slice) | OKR-2, OKR-3, OKR-4 |
-| CAP-2 | Entity hierarchy and leakage-safe signals: product and geography dimensions, storability eligibility, calendar and crop-season features, MSP, weather, futures (Phase B) | `epic-entity-signals` (to slice) | OKR-3, OKR-1 |
-| CAP-3 | Multi-horizon engine: direct per-horizon models, six-family portfolio, quantile intervals, reconciliation, per-entity champion (Phase C) | `epic-horizon-engine` (to slice) | OKR-1, OKR-6 |
-| CAP-4 | Horizon policy and gates: 180-day cap, crop-class ceilings, per-horizon floors, spec artifacts changed together (Phase D) | `epic-horizon-policy` (to slice) | OKR-1 |
-| CAP-5 | API and dashboard contract: forecast, commodities, accuracy breakdown, context, health, horizon chips (Phase E) | `epic-api-contract` (to slice) | OKR-5 |
-| CAP-6 | Verification and closeout: leakage, API contract, unit and walk-forward checks, debris sweep, benchmark report (Phase F) | `epic-verification` (to slice) | OKR-1, OKR-5 |
+| CAP-1 | Data truth and ingestion continuity: evaluation integrity, identity and duplicates, gap ledger, store reconciliation, continuity SLI, canonical read paths (Phase A) | `epic-data-truth` (4 stories) | OKR-2, OKR-3, OKR-4 |
+| CAP-2 | Entity hierarchy and leakage-safe signals: product and geography dimensions, storability eligibility, calendar and crop-season features, MSP, weather, futures (Phase B) | `epic-entity-signals` (3 stories) | OKR-3, OKR-1 |
+| CAP-3 | Multi-horizon engine: direct per-horizon models, six-family portfolio, quantile intervals, reconciliation, per-entity champion (Phase C) | `epic-horizon-engine` (3 stories) | OKR-1, OKR-6 |
+| CAP-4 | Horizon policy and gates: 180-day cap, crop-class ceilings, per-horizon floors, spec artifacts changed together (Phase D) | `epic-horizon-policy` (2 stories) | OKR-1 |
+| CAP-5 | API and dashboard contract: forecast, commodities, accuracy breakdown, context, health, horizon chips (Phase E) | `epic-api-contract` (3 stories) | OKR-5 |
+| CAP-6 | Verification and closeout: leakage, API contract, unit and walk-forward checks, debris sweep, benchmark report (Phase F) | `epic-verification` (1 story) | OKR-1, OKR-5 |
 
 ## Requirements
 
@@ -157,6 +157,8 @@ A farmer or analyst asks for a commodity and mandi at any of the seven horizons 
 - **Source conflict:** the brief groups spices with perishables and implies a shorter cap; migration 024 seeds `spices_dry` at 90 days semi-storable and `fibre` at 120, so the ceiling comes from the group, not from the storability word.
 - **Open question:** OQ-1 Good/Excellent bands; OQ-2 perishable error ceiling; OQ-3 spice class; OQ-4 weather grain; OQ-5 futures scope (NCDEX only or MCX agri too).
 - **Note:** the test suite was not re-run for this document. The last recorded full run is 2026-12-14: 232 passed, 3 failed, 0 skipped, 573 s (PLAN.md §21). `test_phase_b.py:23-24` asserts the 30-day cap and will fail by design when Phase D raises it.
-- **Decision (2026-12-14):** sliced into six epics adopted verbatim from the Capabilities table — CAP-1…CAP-6 → `epic-data-truth`, `epic-entity-signals`, `epic-horizon-engine`, `epic-horizon-policy`, `epic-api-contract`, `epic-verification` — in phase order A–F; story slicing and REQ-01…REQ-43 coverage are deferred to each epic's refinement.
+- **Decision (2026-12-14):** sliced into six epics adopted verbatim from the Capabilities table — CAP-1…CAP-6 → `epic-data-truth`, `epic-entity-signals`, `epic-horizon-engine`, `epic-horizon-policy`, `epic-api-contract`, `epic-verification` — in phase order A–F.
+- **Decision (2026-12-14, stories):** every epic is now refined and sliced — 16 stories in total, CAP-1 → 4, CAP-2 → 3, CAP-3 → 3, CAP-4 → 2, CAP-5 → 3, CAP-6 → 1. Each epic's Requirements section carries its parent clauses verbatim, each story cites the parent REQ ids it owns, and REQ-01…REQ-43 are covered with no uncovered id and no unmapped OKR (`tickets.py trace`, 2026-12-14).
+- **Decision (2026-12-14, stories) — the analyst's Phase C finding, answered:** the finding was that the seven-horizon build reaches 26 % of the store and its lifetime row-count gate cannot see the continuity defect. The answer is that the gate is not a lifetime count: `epic-horizon-engine` story 1 selects each horizon's evaluated entities by REQ-09's continuity bar and fails the build when a horizon's evaluated set falls below it, so a series with empty recent months is excluded by name instead of hidden in a favourable lifetime average.
 - **Decision (2026-12-14):** D5's home is `epic-data-truth`'s diagnostic (median and mean reported separately); `epic-api-contract` consumes its published figures rather than rebuilding the convention.
-- **Waits on `epic-horizon-engine` refinement:** the analyst's review (2026-12-14) found Phase C's seven-horizon build reaches 26 % of the store and its lifetime gate cannot detect the continuity defect; story slicing must answer that before Phase C starts.
+- **Correction (2026-12-14):** an early draft of `epic-data-truth`'s Requirements paraphrased REQ-04–REQ-11 and gave INV-5 and INV-9 invented names. All six epics now quote the parent's clauses and invariants exactly; the corrected text is what the stories were sliced from.

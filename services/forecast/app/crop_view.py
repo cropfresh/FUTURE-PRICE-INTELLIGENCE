@@ -1,6 +1,6 @@
 """Crop-view (FPI-002 phase C): location-aware price + forecast per commodity.
 
-Reads mandi_prices for today's rates, price_forecasts for the horizon rows
+Reads market_intel.mandi_prices for today's rates, price_forecasts for the horizon rows
 (stored by run_daily at FPI_HORIZON_DAYS), model_selection + horizon_selection
 for confidence labels, and mandi_geo for distance/net realisation. Reuses the
 evidence-quality filter spirit of recommend.py (lookback, min reporting days)
@@ -45,8 +45,10 @@ def _selection_latest(conn, commodity: str, origin: dict | None,
     if origin:
         with conn.cursor() as cur:
             cur.execute(
-                """SELECT mandi, max(arrival_date) FROM mandi_prices
-                   WHERE commodity = %(commodity)s GROUP BY mandi""", params)
+                """SELECT market_name AS mandi, max(arrival_date)
+                     FROM market_intel.mandi_prices
+                    WHERE commodity_name = %(commodity)s
+                    GROUP BY market_name""", params)
             rows = cur.fetchall()
             cur.execute("SELECT mandi, lat, lon FROM mandi_geo")
             geo = {m: (float(la), float(lo)) for m, la, lo in cur.fetchall()
@@ -59,16 +61,17 @@ def _selection_latest(conn, commodity: str, origin: dict | None,
             if _haversine_km(origin["lat"], origin["lon"], g[0], g[1]) <= radius_km:
                 latest = arr if latest is None or arr > latest else latest
         return latest
-    where = "commodity = %(commodity)s"
+    where = "commodity_name = %(commodity)s"
     if state:
-        where += " AND state = %(state)s"
+        where += " AND state_name = %(state)s"
         params["state"] = state
     if district:
-        where += " AND district = %(district)s"
+        where += " AND district_name = %(district)s"
         params["district"] = district
     with conn.cursor() as cur:
         cur.execute(
-            f"SELECT max(arrival_date) FROM mandi_prices WHERE {where}", params)
+            f"SELECT max(arrival_date) FROM market_intel.mandi_prices "
+            f"WHERE {where}", params)
         return cur.fetchone()[0]
 
 
@@ -138,22 +141,23 @@ def _nearby_mandis(conn, commodity: str, as_of: dt.date, origin: dict | None,
         cur.execute(
             f"""
             WITH recent AS (
-                SELECT mandi AS mandi, max(state) AS state,
-                       max(district) AS district,
+                SELECT market_name AS mandi, max(state_name) AS state,
+                       max(district_name) AS district,
                        percentile_cont(0.5) WITHIN GROUP
                            (ORDER BY modal_price) AS modal_price,
                        min(min_price) AS min_price, max(max_price) AS max_price,
                        max(arrival_date) AS arrival_date,
                        count(DISTINCT arrival_date) AS days_reported
-                FROM mandi_prices
-                WHERE commodity = %(commodity)s
+                FROM market_intel.mandi_prices
+                WHERE commodity_name = %(commodity)s
                   AND arrival_date > %(as_of)s - {LOOKBACK_DAYS}
                   AND arrival_date <= %(as_of)s AND modal_price > 0
-                GROUP BY mandi
+                GROUP BY market_name
                 HAVING count(DISTINCT arrival_date)
                        >= least({MIN_REPORTING_DAYS},
-                                (SELECT count(DISTINCT arrival_date) FROM mandi_prices
-                                 WHERE commodity = %(commodity)s
+                                (SELECT count(DISTINCT arrival_date)
+                                   FROM market_intel.mandi_prices
+                                 WHERE commodity_name = %(commodity)s
                                    AND arrival_date > %(as_of)s - {LOOKBACK_DAYS}
                                    AND arrival_date <= %(as_of)s AND modal_price > 0))
             )
@@ -184,7 +188,11 @@ def _nearby_mandis(conn, commodity: str, as_of: dt.date, origin: dict | None,
     if origin:
         out.sort(key=lambda e: (e["distance_km"] is None, e["distance_km"] or 0,
                                 e["mandi"]))
-    return out[:25]
+    # Candidates only: the forecast gate is applied by the caller, which then
+    # caps what it serves. Truncating here dropped every reportable mandi of a
+    # state whenever they ranked below the cap on price (2026-12-13: 0 nearby
+    # for Onion/Tamil Nadu although reportable pairs existed).
+    return out
 
 
 def _forecast_block(conn, commodity: str, mandi: str, as_of: dt.date,
@@ -267,8 +275,8 @@ def crop_view(conn, commodity: str, days: int = 7,
     from fastapi import HTTPException
 
     with conn.cursor() as cur:
-        cur.execute("SELECT max(arrival_date) FROM mandi_prices "
-                    "WHERE commodity = %s", (commodity,))
+        cur.execute("SELECT max(arrival_date) FROM market_intel.mandi_prices "
+                    "WHERE commodity_name = %s", (commodity,))
         as_of = cur.fetchone()[0]
     now = dt.datetime.now(dt.timezone.utc).isoformat()
     if as_of is None:
@@ -321,6 +329,10 @@ def crop_view(conn, commodity: str, days: int = 7,
         nearby.append(entry)
     if use_origin:
         nearby.sort(key=lambda e: (e["net_price"] is None, -(e["net_price"] or 0)))
+    # Cap what is served (low-bandwidth payload), not what is checked above:
+    # rank after the cap so rank 1 is the best served mandi.
+    nearby = nearby[:25]
+    gated = gated[:25]
     for i, e in enumerate(nearby):
         e["rank"] = i + 1
     result = {

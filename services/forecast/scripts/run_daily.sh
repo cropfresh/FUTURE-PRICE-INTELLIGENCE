@@ -56,6 +56,9 @@ step() { LAST_STEP=$1; "$@"; }
   FPI_FORCE_LOCAL_PG=0 FPI_CHECKPOINT="$LOG_DIR/fpi_backfill_offset.txt" \
     step "$PYTHON_BIN" scripts/backfill.py
   step "$PYTHON_BIN" scripts/daily_job.py "$@"
+  # data-quality mart: /admin/health and the API read commodity_mandi_data_quality;
+  # rebuild it after every ingest so it never drifts behind mandi_prices
+  step "$PYTHON_BIN" scripts/phase2_build.py --quality || true
   # score past targets missed by a gap/restore (idempotent)
   step "$PYTHON_BIN" scripts/backfill_evaluations.py --days 90 || true
   # archive forecast rows past the keep-window (soft-delete; no-op when fresh)

@@ -11,6 +11,10 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.market import freshness
 
+import pytest
+
+pytestmark = pytest.mark.live  # reads the real dev Postgres on DATABASE_URL
+
 DATABASE_URL_ENV = {
     "DATABASE_URL": os.environ.get(
         "DATABASE_URL",
@@ -126,12 +130,12 @@ class RatesNearbyTest(unittest.TestCase):
         self.assertTrue(any("No mandi within" in w for w in body["warnings"]))
 
     def test_no_recent_price_data_lists_mandis_without_prices(self):
-        # Real db state (verified 2026-11-26): Ragi has no fresh reports
-        # within 100 km of Kolar — mandis must be listed without prices,
-        # never with invented rates.
+        # Real db state (verified 2026-12-12 against market_intel.mandi_prices):
+        # Rice has no report in the last LOOKBACK_DAYS within 100 km of Kolar —
+        # mandis must be listed without prices, never with invented rates.
         r = _client().get(
             "/api/v1/market/rates-nearby",
-            params={"commodity": "Ragi (Finger Millet)", **KOLAR,
+            params={"commodity": "Rice", **KOLAR,
                     "radius_km": 100})
         self.assertEqual(r.status_code, 200)
         body = r.json()

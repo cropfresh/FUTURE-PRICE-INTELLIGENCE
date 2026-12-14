@@ -1,0 +1,38 @@
+[[entry]]
+id = 1
+type = "story"
+title = "The forecast endpoint states support, band, champion, as-of and disclaimer, and the listing reads expose horizon support"
+description = "The forecast endpoint accepts only the seven supported horizons and rejects any other value with a structured error, every response states support status, point, P10-P90 interval, champion, data-as-of, exogenous coverage and disclaimer, and the commodity listing and context reads expose storability, maximum horizon and drill-down context."
+verify = "The forecast endpoint answers all seven horizons with every stated field and rejects a 45-day request with a structured error, and the commodity listing reports storability class and maximum supported horizon; pytest services/forecast/tests/test_market_api.py passes."
+covers = ["REQ-32", "REQ-33", "REQ-37", "REQ-38"]
+after = []
+hitl = false
+risk = "medium"
+references = ["_bmad-output/initiative-fpi-multihorizon/api-contract.md", "services/forecast/app/main.py", "services/forecast/app/market.py"]
+refine = false
+
+[[entry]]
+id = 2
+type = "story"
+title = "Liveness, readiness and admin health stay separate and accuracy breaks down by horizon, family and crop class"
+description = "The liveness check answers without a database call and readiness with one round trip, the administrative health response reports ingestion, gap, model, exogenous and evaluation status inside its latency budget, and the accuracy summary breaks error, bias and directional accuracy down by horizon, model family and crop class with baseline lift."
+verify = "Liveness answers with no database call and readiness in one round trip, the admin health response reports all five blocks inside its budget, and the accuracy summary breaks down by horizon, family and crop class with baseline lift; pytest services/forecast/tests/test_market_api.py -k accuracy and test_admin_auth.py pass."
+covers = ["REQ-34", "REQ-35", "REQ-36"]
+after = [1]
+hitl = false
+risk = "medium"
+references = ["services/forecast/app/health.py", "services/forecast/app/main.py", "_bmad-output/initiative-fpi-multihorizon/api-contract.md"]
+refine = false
+
+[[entry]]
+id = 3
+type = "story"
+title = "Dashboard horizon chips carry bands and per-horizon accuracy, and refuse with a reason"
+description = "The dashboard offers 7-day, 30-day, 3-month and 6-month horizon selection with P10-P90 bands and per-horizon accuracy beside each chip, and an unsupported horizon states its reason and shows no forecast."
+verify = "The dashboard renders all four horizon chips with P10-P90 bands and per-horizon accuracy, and an unsupported horizon states its reason and shows no forecast; pytest services/forecast/tests/test_dashboard_contract.py and test_crop_view_dashboard.py pass."
+covers = ["REQ-39", "REQ-40"]
+after = [1]
+hitl = false
+risk = "medium"
+references = ["services/dashboard/app/forecast/page.jsx", "services/dashboard/app/crop-view/page.jsx", "_bmad-output/initiative-fpi-multihorizon/api-contract.md"]
+refine = false

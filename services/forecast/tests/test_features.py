@@ -19,6 +19,9 @@ import unittest
 from app.phase1 import build_aggregates as p1_agg
 from app.phase1 import build_masters as p1_masters
 from features import build as fbuild
+import pytest
+
+pytestmark = pytest.mark.live  # reads the real dev Postgres on DATABASE_URL
 from features import calendar_seed, spec
 
 # Same default as app.config: the permanent dev DB on port 5433.

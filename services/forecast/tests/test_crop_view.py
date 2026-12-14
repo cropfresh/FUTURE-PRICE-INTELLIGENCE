@@ -11,6 +11,10 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.crop_view import confidence_label
 
+import pytest
+
+pytestmark = pytest.mark.live  # reads the real dev Postgres on DATABASE_URL
+
 DATABASE_URL_ENV = {
     "DATABASE_URL": os.environ.get(
         "DATABASE_URL",
@@ -33,17 +37,17 @@ def _a_commodity():
             # — the same bar the view applies.
             cur.execute(
                 """WITH days AS (
-                       SELECT commodity, mandi,
+                       SELECT commodity_name AS commodity, market_name AS mandi,
                               count(DISTINCT arrival_date) AS n
-                       FROM mandi_prices
+                       FROM market_intel.mandi_prices
                        WHERE arrival_date > current_date - 30
                          AND arrival_date <= current_date
                          AND modal_price > 0
                        GROUP BY 1, 2
                    ), totals AS (
-                       SELECT commodity,
+                       SELECT commodity_name AS commodity,
                               count(DISTINCT arrival_date) AS total
-                       FROM mandi_prices
+                       FROM market_intel.mandi_prices
                        WHERE arrival_date > current_date - 30
                          AND arrival_date <= current_date
                          AND modal_price > 0
@@ -52,8 +56,8 @@ def _a_commodity():
                    SELECT f.commodity, count(DISTINCT f.mandi) AS n
                    FROM price_forecasts f
                    JOIN mandi_geo g ON g.mandi = f.mandi
-                   JOIN mandi_prices p
-                     ON p.commodity = f.commodity AND p.mandi = f.mandi
+                   JOIN market_intel.mandi_prices p
+                     ON p.commodity_name = f.commodity AND p.market_name = f.mandi
                     AND p.arrival_date >= current_date - 7 AND p.modal_price > 0
                    JOIN model_selection ms
                      ON ms.commodity = f.commodity AND ms.mandi = f.mandi
@@ -62,8 +66,8 @@ def _a_commodity():
                      ON d.commodity = f.commodity AND d.mandi = f.mandi
                    JOIN totals t ON t.commodity = f.commodity
                    WHERE f.generated_at::date >= (
-                       SELECT max(arrival_date) FROM mandi_prices
-                       WHERE commodity = f.commodity)
+                       SELECT max(arrival_date) FROM market_intel.mandi_prices
+                       WHERE commodity_name = f.commodity)
                      AND d.n >= least(2, t.total)
                    GROUP BY f.commodity ORDER BY n DESC LIMIT 1""")
             row = cur.fetchone()
@@ -73,8 +77,8 @@ def _a_commodity():
             cur.execute(
                 """SELECT f.commodity FROM price_forecasts f
                    JOIN mandi_geo g ON g.mandi = f.mandi
-                   JOIN mandi_prices p
-                     ON p.commodity = f.commodity AND p.mandi = f.mandi
+                   JOIN market_intel.mandi_prices p
+                     ON p.commodity_name = f.commodity AND p.market_name = f.mandi
                     AND p.arrival_date >= current_date - 7 AND p.modal_price > 0
                    GROUP BY f.commodity
                    ORDER BY count(DISTINCT f.mandi) DESC
@@ -148,17 +152,18 @@ def _a_state(commodity):
         with conn.cursor() as cur:
             cur.execute(
                 """WITH days AS (
-                       SELECT commodity, mandi, max(state) AS state,
+                       SELECT commodity_name AS commodity, market_name AS mandi,
+                              max(state_name) AS state,
                               count(DISTINCT arrival_date) AS n
-                       FROM mandi_prices
+                       FROM market_intel.mandi_prices
                        WHERE arrival_date > current_date - 30
                          AND arrival_date <= current_date
                          AND modal_price > 0
                        GROUP BY 1, 2
                    ), totals AS (
-                       SELECT commodity,
+                       SELECT commodity_name AS commodity,
                               count(DISTINCT arrival_date) AS total
-                       FROM mandi_prices
+                       FROM market_intel.mandi_prices
                        WHERE arrival_date > current_date - 30
                          AND arrival_date <= current_date
                          AND modal_price > 0
@@ -176,8 +181,8 @@ def _a_state(commodity):
                      AND ms.holdout_mape IS NOT NULL
                      AND ms.holdout_mape <= 0.12
                      AND f.generated_at >= (
-                         SELECT max(arrival_date) FROM mandi_prices
-                         WHERE commodity = f.commodity)
+                         SELECT max(arrival_date) FROM market_intel.mandi_prices
+                         WHERE commodity_name = f.commodity)
                      AND d.n >= least(2, t.total)
                    GROUP BY d.state ORDER BY n DESC LIMIT 1""", (commodity,))
             row = cur.fetchone()
@@ -228,6 +233,26 @@ class TestCropViewHappyPath(unittest.TestCase):
                            "expected reportable mandis for a fresh commodity")
         for entry in r.json()["nearby"]:
             self.assertLessEqual(len(entry["forecast"]["rows"]), 30)
+
+    def test_cap_applies_after_the_forecast_gate(self):
+        # Candidates are gated first and capped afterwards: capping the
+        # candidate list at 25 on price alone returned 0 nearby for a state
+        # whose reportable mandis ranked below that (Onion/Tamil Nadu,
+        # 2026-12-13).
+        commodity = _a_commodity()
+        state = _a_state(commodity)
+        self.assertIsNotNone(state)
+        r = _client().get("/api/v1/crop-view",
+                          params={"commodity": commodity, "days": 7,
+                                  "state": state})
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertGreater(len(body["nearby"]), 0,
+                           "the price cap must not drop reportable mandis")
+        self.assertLessEqual(len(body["nearby"]), 25)
+        self.assertLessEqual(len(body["gated"]), 25)
+        ranks = [e["rank"] for e in body["nearby"]]
+        self.assertEqual(ranks, list(range(1, len(ranks) + 1)))
 
     def test_origin_mode_net_prices(self):
         import psycopg

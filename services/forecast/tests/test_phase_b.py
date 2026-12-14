@@ -10,6 +10,8 @@ import unittest
 from app import config
 from app.forecasting import engine
 
+import pytest
+
 
 def _connect():
     import psycopg
@@ -25,6 +27,7 @@ class TestHorizonConfig(unittest.TestCase):
         self.assertEqual(int(os.environ.get("FPI_HORIZON_DAYS", "7")), 7)
 
 
+@pytest.mark.live
 class TestRetentionScript(unittest.TestCase):
     def test_dry_run_moves_nothing(self):
         from scripts.retention import run
@@ -37,6 +40,7 @@ class TestRetentionScript(unittest.TestCase):
             conn.close()
 
 
+@pytest.mark.live
 class TestRunDailyHorizon(unittest.TestCase):
     def test_run_daily_honours_horizon_argument(self):
         conn = _connect()
@@ -63,6 +67,7 @@ class TestRunDailyHorizon(unittest.TestCase):
             conn.close()
 
 
+@pytest.mark.live
 class TestRunDailyGate(unittest.TestCase):
     """FPI-003: pairs with no backtest row are not served as if they passed."""
 
@@ -72,14 +77,16 @@ class TestRunDailyGate(unittest.TestCase):
         conn = _connect()
         try:
             with conn.cursor() as cur:
-                cur.execute("""DELETE FROM mandi_prices
-                               WHERE commodity = 'TestC' AND mandi = 'TestM'""")
+                cur.execute("""DELETE FROM market_intel.mandi_prices
+                               WHERE commodity_name = 'TestC'
+                                 AND market_name = 'TestM'""")
                 cur.execute("""DELETE FROM price_forecasts
                                WHERE commodity = 'TestC' AND mandi = 'TestM'""")
                 for i in range(40):
                     cur.execute(
-                        """INSERT INTO mandi_prices
-                               (commodity, mandi, state, arrival_date, modal_price)
+                        """INSERT INTO market_intel.mandi_prices
+                               (commodity_name, market_name, state_name,
+                                arrival_date, modal_price)
                            VALUES ('TestC', 'TestM', 'TestState', %s, %s)""",
                         (dt.date(2026, 10, 1) + dt.timedelta(days=i), 100 + i % 5))
             out = engine.run_daily(conn, horizon=7, pairs=[("TestC", "TestM")])
@@ -106,6 +113,7 @@ class TestRunDailyGate(unittest.TestCase):
             conn.close()
 
 
+@pytest.mark.live
 class TestDataHealth(unittest.TestCase):
     """FPI-003: job_alerts + data_health alerting (offline-compatible)."""
 
@@ -116,14 +124,17 @@ class TestDataHealth(unittest.TestCase):
         conn = _connect()
         try:
             with conn.cursor() as cur:
-                cur.execute("""DELETE FROM mandi_prices
-                               WHERE commodity = 'TestC' AND mandi = 'TestM'""")
-                cur.execute("""INSERT INTO mandi_prices
-                               (commodity, mandi, state, arrival_date, modal_price)
+                cur.execute("""DELETE FROM market_intel.mandi_prices
+                               WHERE commodity_name = 'TestC'
+                                 AND market_name = 'TestM'""")
+                cur.execute("""INSERT INTO market_intel.mandi_prices
+                               (commodity_name, market_name, state_name,
+                                arrival_date, modal_price)
                                VALUES ('TestC', 'TestM', 'TestState', %s, 100)""",
                             (dt.date.today(),))
-                cur.execute("""INSERT INTO mandi_prices
-                               (commodity, mandi, state, arrival_date, modal_price)
+                cur.execute("""INSERT INTO market_intel.mandi_prices
+                               (commodity_name, market_name, state_name,
+                                arrival_date, modal_price)
                                VALUES ('TestC', 'TestM', 'TestState', %s, 100)""",
                             (dt.date.today() - dt.timedelta(days=40),))
             alert(conn, "unit_test", "synthetic alert")
@@ -135,6 +146,33 @@ class TestDataHealth(unittest.TestCase):
                 cur.execute("""SELECT count(*) FROM job_alerts
                                WHERE job = 'unit_test'""")
                 self.assertGreaterEqual(cur.fetchone()[0], 1)
+        finally:
+            conn.rollback()
+            conn.close()
+
+
+class TestAlertDedupe(unittest.TestCase):
+    """FPI-003 follow-up: a 15-minute healthcheck must not re-log the same
+    warning all day, but must never swallow a different one."""
+
+    def test_identical_alert_is_suppressed_inside_the_window(self):
+        from app.health import alert
+
+        conn = _connect()
+        try:
+            msg = "synthetic dedupe check"
+            self.assertTrue(alert(conn, "unit_test_dedupe", msg, dedupe_hours=12))
+            self.assertFalse(alert(conn, "unit_test_dedupe", msg, dedupe_hours=12),
+                             "the same alert inside the window must be suppressed")
+            self.assertTrue(alert(conn, "unit_test_dedupe", msg, dedupe_hours=0),
+                            "dedupe_hours=0 must disable suppression")
+            self.assertTrue(alert(conn, "unit_test_dedupe", msg + " (2)",
+                                  dedupe_hours=12),
+                            "a different message is a different alert")
+            with conn.cursor() as cur:
+                cur.execute("""SELECT count(*) FROM job_alerts
+                               WHERE job = 'unit_test_dedupe'""")
+                self.assertEqual(cur.fetchone()[0], 3)
         finally:
             conn.rollback()
             conn.close()

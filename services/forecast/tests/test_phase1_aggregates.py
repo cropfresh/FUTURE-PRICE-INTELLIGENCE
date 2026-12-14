@@ -15,6 +15,10 @@ import psycopg
 
 from app.phase1 import build_aggregates, build_masters
 
+import pytest
+
+pytestmark = pytest.mark.live  # reads the real dev Postgres on DATABASE_URL
+
 DATABASE_URL = os.environ.get(
     "DATABASE_URL",
     "postgres://cropfresh:cropfresh-dev-only@127.0.0.1:5433/market_intel")

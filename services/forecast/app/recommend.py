@@ -144,8 +144,8 @@ def _choose_variety(cur, commodity, as_of, requested):
         return requested, "requested"
     cur.execute(
         """SELECT coalesce(variety, '(unspecified)') AS v, count(*) AS n
-           FROM mandi_prices
-           WHERE commodity = %s AND arrival_date >= %s AND arrival_date <= %s
+           FROM market_intel.mandi_prices
+           WHERE commodity_name = %s AND arrival_date >= %s AND arrival_date <= %s
            GROUP BY 1 ORDER BY n DESC LIMIT 2""",
         (commodity, as_of - dt.timedelta(days=30), as_of),
     )
@@ -156,7 +156,8 @@ def _choose_variety(cur, commodity, as_of, requested):
     total = sum(r[1] for r in rows) + (0 if len(rows) < 2 else 0)
     # Full 30-day count for the share denominator.
     cur.execute(
-        "SELECT count(*) FROM mandi_prices WHERE commodity = %s AND arrival_date >= %s AND arrival_date <= %s",
+        "SELECT count(*) FROM market_intel.mandi_prices "
+        "WHERE commodity_name = %s AND arrival_date >= %s AND arrival_date <= %s",
         (commodity, as_of - dt.timedelta(days=30), as_of),
     )
     total = cur.fetchone()[0]
@@ -174,7 +175,8 @@ def recommend(conn, commodity: str, limit: int = 10, origin: tuple | None = None
     # 1. Latest arrival date that holds data for this commodity (or the
     #    caller's snapshot date, used to backfill the recommendation log).
     if as_of is None:
-        cur.execute("SELECT max(arrival_date) FROM mandi_prices WHERE commodity = %s", (commodity,))
+        cur.execute("SELECT max(arrival_date) FROM market_intel.mandi_prices "
+                    "WHERE commodity_name = %s", (commodity,))
         as_of = cur.fetchone()[0]
     if as_of is None:
         return {"commodity": commodity, "as_of": None, "recommendations": []}
@@ -189,11 +191,11 @@ def recommend(conn, commodity: str, limit: int = 10, origin: tuple | None = None
     cur.execute(
         f"""
         WITH recent AS (
-            SELECT mandi AS mandi, state AS state, district AS district,
+            SELECT market_name AS mandi, state_name AS state, district_name AS district,
                    variety, grade, arrival_date,
                    min_price, max_price, modal_price
-            FROM mandi_prices
-            WHERE commodity = %(commodity)s
+            FROM market_intel.mandi_prices
+            WHERE commodity_name = %(commodity)s
               AND arrival_date > %(as_of)s - {LOOKBACK_DAYS}
               AND arrival_date <= %(as_of)s
               AND modal_price > 0{vfilter}
@@ -222,11 +224,11 @@ def recommend(conn, commodity: str, limit: int = 10, origin: tuple | None = None
                             (SELECT count(DISTINCT arrival_date) FROM clean))
         ),
         hist AS (
-            SELECT mandi AS mandi, avg(modal_price) AS avg_30d
-            FROM mandi_prices
-            WHERE commodity = %(commodity)s
+            SELECT market_name AS mandi, avg(modal_price) AS avg_30d
+            FROM market_intel.mandi_prices
+            WHERE commodity_name = %(commodity)s
               AND arrival_date >= %(from30)s AND arrival_date <= %(as_of)s{vfilter}
-            GROUP BY mandi
+            GROUP BY market_name
         )
         SELECT p.mandi, p.state, p.district, p.variety, p.grade,
                p.rank_price, p.days_reported, p.last_seen, h.avg_30d

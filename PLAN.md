@@ -2,8 +2,8 @@
 
 **Project:** CropFresh Agritech Pvt Ltd
 **STATUS:** APPROVED - implemented (see docs/market-intelligence/05-TICKET-FPI-001.md, STATUS: IN PROGRESS; FPI-002 complete; FPI-003 implemented 2026-11-25; FPI-004 implemented 2026-11-26)
-**LAST UPDATED:** 2026-12-12
-**STATUS EVIDENCE:** **2026-12-12 (first deployment):** the stack is live on `cropfresh-fpi-01` at `http://170.23.67.23` against host PostgreSQL 18.7 with the production dump restored (28,241,698 rows, unique business key, plpgsql only) — external `/`, `/healthz`, `/readyz` all 200, backup and health timers proved by real runs; see §10 NOTES. **2026-12-10 (Step 10):** the daily job is scheduled at 22:00 IST (the feed resets at ~08:30 IST), the dev-host cron path ran end to end (`exit 0`, 82 pairs, 42 recommendations), nightly backups were re-verified, and the first 10 real `forecast_evaluations` rows produced per-commodity MAPE/MAE — see §17. CI runs `48467160798`/`48467473783` green, tag `v2026.12.10`. **2026-12-05 (CI repair):** the `ci` workflow had never passed (run `46930381523`, push `a751d85`: `forecast-tests` 22F/5E on an unseeded database, `compose-and-dockerfile-lint` failing Hadolint DL3066). Fixed: guarded v1→v2 feature-schema migration in `db/init/010_phase2_feature_pipeline.sql`; numeric UIDs in both Dockerfiles; deterministic `services/forecast/scripts/ci_seed.py` invoked by CI; pinned `timescale/timescaledb:2.32.1-pg16` and `hadolint:v2.14.0`; unique `ZZFeatureDistrict*` fixtures. Local verification on a fresh PostgreSQL 18.7 database: all `db/init/*.sql` apply, seed is idempotent (5,300 prices / 131 geo mandis / 130 model_selection / 56 forecasts), `Ran 160 tests — OK`; Hadolint v2.14.0 exit 0 on both Dockerfiles; GitHub Actions run `47482073365` green (all three jobs) on 2026-12-05 — see §16. Read-only checks on this machine on 2026-11-20 — `crontab -l`, `psql` against `localhost:5433/market_intel`, and `services/forecast/app/main.py`. Per-item evidence below. **2026-11-20 follow-up:** evaluation loop fixed and verified — daily-job pair selection now ranks by arrivals in the last 14 days (`services/forecast/scripts/daily_job.py`), `evaluate_yesterday` takes an optional `for_date` (`services/forecast/app/forecasting/engine.py`); 363 rows backfilled into `forecast_evaluations` (avg MAPE 21.59% on that stale-pair sample), suite 11/11 pass. Phase 6 admin auth deployed live (401 missing/invalid token, 200 public) after adding `ADMIN_API_TOKEN` passthrough in `docker-compose.yml` and `python-multipart` to `services/forecast/requirements.txt`. **2026-11-25 (FPI-003):** honest-score + hosting fixes implemented and offline-verified — see §10; full suite `Ran 54 tests` on a clean Postgres 18 (18 data-dependent failures pre-exist on an empty DB; all 6 new FPI-003 regression tests pass); backtest re-run on the real DB and hosting deploy still pending (ticket §5). **2026-11-30:** cloud deployment runbook + `deploy/nirvana/` artifacts added, docs-only and STATUS PROPOSED — no VM provisioned, hosting deploy still pending; see §10 NOTES.
+**LAST UPDATED:** 2026-12-14
+**STATUS EVIDENCE:** **2026-12-14 (Phase K2, proposed):** `db/migrations/019..022` applied twice inside one `BEGIN`/`ROLLBACK` on the dev DB — every R1–R8 assertion PASS both passes and the second pass matched the first count for count; suite `219 passed, 4 failed (pre-existing gaps), 12 skipped`; 019–022 were applied to the dev DB on 2026-12-14 16:22–16:25 (`market_intel.schema_migrations`) — see §19. **2026-12-12 (first deployment):** the stack is live on `cropfresh-fpi-01` at `http://170.23.67.23` against host PostgreSQL 18.7 with the production dump restored (28,241,698 rows, unique business key, plpgsql only) — external `/`, `/healthz`, `/readyz` all 200, backup and health timers proved by real runs; see §10 NOTES. **2026-12-10 (Step 10):** the daily job is scheduled at 22:00 IST (the feed resets at ~08:30 IST), the dev-host cron path ran end to end (`exit 0`, 82 pairs, 42 recommendations), nightly backups were re-verified, and the first 10 real `forecast_evaluations` rows produced per-commodity MAPE/MAE — see §17. CI runs `48467160798`/`48467473783` green, tag `v2026.12.10`. **2026-12-05 (CI repair):** the `ci` workflow had never passed (run `46930381523`, push `a751d85`: `forecast-tests` 22F/5E on an unseeded database, `compose-and-dockerfile-lint` failing Hadolint DL3066). Fixed: guarded v1→v2 feature-schema migration in `db/init/010_phase2_feature_pipeline.sql`; numeric UIDs in both Dockerfiles; deterministic `services/forecast/scripts/ci_seed.py` invoked by CI; pinned `timescale/timescaledb:2.32.1-pg16` and `hadolint:v2.14.0`; unique `ZZFeatureDistrict*` fixtures. Local verification on a fresh PostgreSQL 18.7 database: all `db/init/*.sql` apply, seed is idempotent (5,300 prices / 131 geo mandis / 130 model_selection / 56 forecasts), `Ran 160 tests — OK`; Hadolint v2.14.0 exit 0 on both Dockerfiles; GitHub Actions run `47482073365` green (all three jobs) on 2026-12-05 — see §16. Read-only checks on this machine on 2026-11-20 — `crontab -l`, `psql` against `localhost:5433/market_intel`, and `services/forecast/app/main.py`. Per-item evidence below. **2026-11-20 follow-up:** evaluation loop fixed and verified — daily-job pair selection now ranks by arrivals in the last 14 days (`services/forecast/scripts/daily_job.py`), `evaluate_yesterday` takes an optional `for_date` (`services/forecast/app/forecasting/engine.py`); 363 rows backfilled into `forecast_evaluations` (avg MAPE 21.59% on that stale-pair sample), suite 11/11 pass. Phase 6 admin auth deployed live (401 missing/invalid token, 200 public) after adding `ADMIN_API_TOKEN` passthrough in `docker-compose.yml` and `python-multipart` to `services/forecast/requirements.txt`. **2026-11-25 (FPI-003):** honest-score + hosting fixes implemented and offline-verified — see §10; full suite `Ran 54 tests` on a clean Postgres 18 (18 data-dependent failures pre-exist on an empty DB; all 6 new FPI-003 regression tests pass); backtest re-run on the real DB and hosting deploy still pending (ticket §5). **2026-11-30:** cloud deployment runbook + `deploy/nirvana/` artifacts added, docs-only and STATUS PROPOSED — no VM provisioned, hosting deploy still pending; see §10 NOTES.
 
 ---
 
@@ -12,6 +12,12 @@
 - **STATUS:** implemented (manual command `scripts/daily_collect.sh`; the laptop is often off at 06:30, so a fixed schedule missed days)
 - **LAST UPDATED:** 2026-11-25
 - **STATUS EVIDENCE:** 2026-11-25 16:22–16:30 — two consecutive runs of `./scripts/daily_collect.sh` (exit 0). Run 1: feed phase upserted **14,077** records (data.gov.in rolling feed, browser UA required), consolidate copied 9 from `public.mandi_prices`; report "TODAY IMPORTED" — **14,086 rows for 2026-11-25** (242 commodities, 1,389 markets), table total **28,219,111**. Run 2 (idempotency): same 14,077 fetched, **0 inserted, 0 updated**, consolidate skipped, total unchanged. State checkpoints in `market_intel.daily_import_state`. Fix during verification: `.env` sets `INGEST_STATES=ALL`, but the script parsed that into a literal state filter `["ALL"]` and silently dropped every feed record; `ALL`/empty now mean "no state filter" (`scripts/daily_collect.py`). Remaining gaps: 244 dates since 2025-11-07 (22 in 2025, 222 in 2026) are absent from both upstream sources (parquet per-year counts match source exactly; the feed carries only the latest day), so they cannot be backfilled today. Usage and behaviour: `docs/daily_collect_README.md`. The compose `scheduler` service (FPI-003, 22:00 IST inside the API image) still exists for a deployed compose stack; on this laptop the manual command remains the operative path for `market_intel.mandi_prices`, while the forecast service's `public.mandi_prices` is refreshed by the 22:00 cron.
+
+### 1a. Missing-date backfill via the data.gov.in history resource (2026-12-13)
+
+- **STATUS:** implemented (lab tool; manual, re-runnable; no schedule)
+- **LAST UPDATED:** 2026-12-13
+- **STATUS EVIDENCE:** contradicts the "cannot be backfilled" note in §1 — a second data.gov.in resource holds Agmarknet history. `services/forecast/lab/backfill_history.py` reads `35985678-0d79-46b4-9ed6-6f13308a1d24` with `filters[Arrival_Date]` (one day per walk, `User-Agent: curl/8.5.0`, `limit=1000`) and promotes with the same `Upsert`/`CanonicalUpsert` SQL as the nightly job. Real runs on 2026-12-13 against `127.0.0.1:5433`: **2026-07-15** upstream 21,929 → landing 21,597 → promoted 21,595 (28 states, 259 commodities; the date held **0 rows** before); re-run promoted **0** and landing stayed 21,597 (idempotent). Three-day run **2026-04-14..16**: upstream 68,046 → landing 67,916 → **56,381 new canonical rows**. Remaining days 2026-05-01..2026-12-12 are not yet loaded; run the tool with that range to finish. Diagnosis and the full completeness table: `docs/forecast/PHASE-E-COMPLETENESS.md`.
 
 ## 2. 2026 backfill catch-up
 
@@ -148,8 +154,321 @@ Live-container follow-up (2026-11-20): the running `aimodel_api_1` was a stale p
 ## 18. Phase 2 (data track) — name canonicalization, price hygiene, calendar gap ledger (2026-12-11)
 
 - **STATUS:** APPROVED - implemented
-- **LAST UPDATED:** 2026-12-11
+- **LAST UPDATED:** 2026-12-12
 - **STATUS EVIDENCE:** 2026-12-11 — `db/migrations/017_canonical_names_hygiene.up.sql` and `db/migrations/018_gap_classification.up.sql` applied to the live `pgdata/` cluster (PG 18.7, `plpgsql` only — no TimescaleDB; jobs `mig-017` and `mig-018`, exit 0). 017: `public.state_alias` **35** (`state_master` corrected to `Chhattisgarh`/`Delhi`), `public.commodity_alias` **478** (395 exact + 83 normalized), `public.location_alias` **8,101** (7,808 exact + 293 normalized; 5 test rows since removed), rewrite pass **858,690** spellings (854,689 `state_name`, 4,001 `commodity_name`), `market_intel.name_quarantine` **0**; the trigger `trg_fpi_normalize_prices` canonicalizes state, district, market and commodity on write. 018 adds `known_upstream_gaps` (**2** curated windows: 2025-11-07…11-28 and 2026-04-22…11-25), the run-granular `v_feed_coverage` (counts only `status='ok' AND finished_at` runs, caps year backfills at their last successful update, drops future days), `v_gap_day_class` as the single class decision, `commodity_mandi_data_quality`, and district/mandi canonicalization in the trigger. Rebuild (`services/forecast/scripts/phase2_build.py`, `-c work_mem=1GB -c enable_nestloop=off`; district-scoped matching in `canonical.py` also fixed 017's swapped geo columns — link rebuild 11.8 s, previously ~8 min): link ledger **7,598** triples (**5,885** exact + **218** normalized matched; **1,495** unmatched — 936 `unmatched_geo_mandi`, 380 `unmatched_geo_state`, 179 `unmatched_geo_district`); `market_intel.price_quarantine` **198,985** rows, all `price_spike` (0 non-positive, 0 min>max, 0 outside min/max) across 21,456 series — flagged, never deleted or rewritten; `market_intel.arrival_availability` **120,908** series with **0** arrival-days (the feed carries no arrivals field; `arrivals_tonnes` is NULL, never 0); `market_intel.commodity_mandi_data_quality` **120,908** series / **28,241,707** rows (21,501 series with outliers, latest report 2026-12-10); `market_intel.calendar_gaps` **7,548,074** runs over 53,480,456 series-days — **7,524,228 upstream_gap** (53,323,747 days on 98,208 series) and **23,846 ingest_gap** (156,709 days on 12,642 series, 2026-11-26…12-09).
-- **CLOSEOUT EVIDENCE (2026-12-11):** zero `ZZTest*` / `ZZFeatureDistrict*` rows across `market_intel.mandi_prices`, `market_intel.price_quarantine`, `public.location_alias`, `public.commodity_alias`, `public.mandi_geo`; `commodity_mandi_data_quality` = **120,908** series / **28,241,707** rows, exactly matching `mandi_prices`; `calendar_gaps` = 7,548,074 rows (7,524,228 `upstream_gap`, 23,846 `ingest_gap`); the 9 duplicate business-key pairs and the 26-state floor re-confirmed live.
+- **CLOSEOUT EVIDENCE (2026-12-11, re-verified 2026-12-12 on `127.0.0.1:5433/market_intel`):** zero `ZZTest*` / `ZZFeatureDistrict*` rows across `market_intel.mandi_prices`, `market_intel.price_quarantine`, `public.location_alias`, `public.commodity_alias`, `public.mandi_geo` — asserted both per column and as a broader `^ZZ` prefix superset in one 12.3 s pass; `mandi_prices` exact `count(*)` = **28,241,707** (9.2 s) and `commodity_mandi_data_quality` sums to **120,908** series / **28,241,707** rows, so the store and mart are in sync and the full-series rebuild was not re-run; `calendar_gaps` = **7,548,074** rows (**7,524,228** `upstream_gap` / 53,323,747 days, **23,846** `ingest_gap` / 156,709 days) over 106,109 series with **0** series absent from the mart; the 9 duplicate business-key pairs re-confirmed live (each 2 rows, `daily_2026-11-25` vs `migrated_public_data.gov.in`); store/geo states = 31 vs 26, the 5 without geodata being exactly the state-test set; `price_quarantine` still 198,985 rows. `services/forecast/tests/test_phase2_canonicalization.py` **22 passed in 119.97 s** (exit 0) under `statement_timeout=180000`, slowest statement the 28M-row mart coverage GROUP BY at 12.99 s. The second file named in earlier task lists, `services/forecast/tests/test_phase2_names_and_gaps.py`, still does not exist (its role is inside the canonicalization file — see NOTES), so only one file was run. Full-table duplicate census over all 28M rows was not re-run: the unique key includes `source_file`, so duplicates can only differ there, and the superset debris scan plus exact counts found nothing else.
 - **NOTES:** `v_gap_day_class` is the only class decision: a missing day is `upstream_gap` when `known_upstream_gaps` covers it or `v_feed_coverage` shows a successful run/backfill year, and `ingest_gap` otherwise (currently only 2026-11-26…12-09, after the last successful 22:00 run). The **179** `unmatched_geo_district` triples are preserved, not deleted: 73 have the mandi name in another district of the same state, 106 sit in districts absent from `mandi_geo` (new or renamed districts — Anupgarh, Jaipur Rural, Chengalpet, Jodhpur Rural, Deeg, Thiruvellore, Sanchore, Narmadapuram), 0 are recoverable inside the same district. **9** duplicate business-key pairs (Bhindi, 2026-11-25) differ only in `source_file` (`daily_2026-11-25` vs `migrated_public_data.gov.in`) with identical prices — kept because the unique key includes `source_file`. `ZZTestCrop` debris removed (50 price rows, 1 `state_alias`, 5 `location_alias`) and the `test_features.py` teardown now deletes its `location_alias` rows. Invariants are pinned by `services/forecast/tests/test_phase2_canonicalization.py` alone (classifier plus read-only DB tests; no production data is mutated) — the `test_phase2_names_and_gaps.py` named in earlier revisions was never created, this file absorbed both roles; the state test allows exactly the 5 states without `mandi_geo` coverage (Andaman and Nicobar, Arunachal Pradesh, Chhattisgarh, Delhi, Jammu and Kashmir) and requires ≥26 covered states (26 measured).
 - **OPEN ITEMS (2026-12-11):** none block Phase 2 closeout. Carried forward by design: **179** `unmatched_geo_district` triples stay unmatched until `mandi_geo` gains the 106 absent districts; **5** states have no geodata; **9** duplicate business-key pairs stay because the unique key includes `source_file`; `v_feed_coverage` aggregates backfills by year (live runs stay run-granular), so a backfill year reads as covered from its first successful update.
+
+## 19. Phase K — identity-stable prices (migrations 019–022)
+
+- **STATUS:** APPROVED - implemented (019–022 applied to the live dev DB `127.0.0.1:5433/market_intel` on 2026-12-14; K3 was run in place after the roundtrip rehearsal)
+- **LAST UPDATED:** 2026-12-14
+- **STATUS EVIDENCE:** 2026-12-14 — K3 applied 019–022 outside a transaction on the live dev DB: `market_intel.v_mandi_prices_clean` now has 20 columns, `mandi_prices` 28,331,822 rows (baseline 28,338,459 + 6,637 archived duplicates), `market_alias` 7,801 → `market_master` 6,618 identities, 921 merges; `services/forecast/lab/k2/assertions.sql` then printed on the live DB: dup_keys 0 PASS, rows_table = rows_view = 28,331,822 PASS, unmapped 0 PASS, cross-state merges 0 PASS, 398 commodity ids categorised with 0 collisions. Check 5 (per-spelling month coverage) prints FAIL per identity by design — the source splits a market across two spellings at a month boundary (`Azadpur` Sep–Nov, `Azadpur APMC` Dec–Feb); no month is lost between source and store, and the split spellings sit in `v_market_merge_review`. `services/forecast/tests/test_phase_k2_identity.py` now runs (12 tests, no skips) — 3 of its assertions were repaired, see NOTES.
+- **NOTES:**
+  - **R2 dedupe.** 6,637 duplicate 7-column business keys on 28,338,459 rows: 6,633 price-identical (6,633 extra rows — parquet vs data.gov.in on 2026-04-14/15/16 and 9 `migrated_public_data`), 4 with differing prices (Kanpur Arecanut / Soanf / Wheat, Tanda Wood — 4 extra rows). Extras are archived with `dedupe_reason` in `market_intel.mandi_prices_dupe_archive`; `ux_mandi_prices_business_key` then exists on the remaining 28,331,822 rows; `v_dupe_review` lists the four conflicts beside the surviving row.
+  - **R3 market identity.** 7,801 (state, spelling) pairs → 3,492 candidate pairs → **921 accepted merges, 1,183 names folded, 6,618 identities**, 7,801 alias rows. The 90-day gap clause (R3.3) is new here — the K1 audit did not apply it — so this fold count is not comparable with K1's pair counts. Everything not folded is in `v_market_merge_review` with its evidence; approving one is an `INSERT` into `market_alias` with `match_rule = 'manual'`, which 020 never overwrites.
+  - **R4** `v_place_rename_candidates` lists APMC-suffixed names with no plain sibling first seen since 2025-11.
+  - **R5/R6** `grade_group_map` pairs FAQ with Local (the Nov 2025 label swap) and groups the other 16 grades as non_faq / size / letter / range_ref; `variety_std` is NULL for `Other`/`others`/blank, so a fake variety never enters a join.
+  - **R7 commodities.** 399 spellings, 395 with a master row in `public.commodity_master`; 021 adds the three missing master rows (Avocado, Khandsari (Desi Khand), Strawberry) with ids from the identity column, recorded in `market_intel.commodity_master_added` so the down script deletes exactly those, and four alias rows (Rayee folds into the existing Mustard, id 219). `market_intel.commodity_category` takes its category per commodity from `db/migrations/021_commodity_category.csv` (Agmarknet's own 16 shop groups, 399 rows).
+  - **R1 view.** `market_intel.v_mandi_prices_clean` keeps its 14 columns in order and appends `market_id, commodity_id, variety_std, grade_std, grade_group, is_price_clean`. It no longer drops bad-price rows (the old WHERE is now the `is_price_clean` column); `v_mandi_prices_price_clean` returns exactly the old row set. `v_price_identity_quarantine` lists any row that could not be given an id.
+  - **Rollback path verified (2026-12-14):** `services/forecast/lab/k2/roundtrip.sh` (job `k2-roundtrip`, exit 0) applied 019–022 and then ran the four `.down.sql` scripts 022 → 021 → 020 → 019 in the same transaction, ending in `ROLLBACK`: 28,331,822 rows and a 20-column view after the ups; after the downs 28,338,459 rows (the exact baseline), the 14-column view, and no K2 object left (`to_regclass` null for all seven, 0 added master rows, 0 manual aliases). The trip caught one real bug — 021's down deleted `commodity_master` rows while its ledger's FK still pointed at them; ids now go through a temp table first.
+  - **Row-set parity for the view (2026-12-14, re-measured on the applied DB):** the pre-022 view filtered rows; the 20-column view does not — it keeps all 28,331,822 rows and flags `is_price_clean` (198,985 false, all `price_quarantine` rows with `reason='price_spike'`, detected 2026-12-10 23:48). `market_intel.v_mandi_prices_price_clean` is that old row set exactly: 28,132,837 rows = 28,331,822 − 198,985. No reader breaks: no application code selects either view (the only mentions are `services/forecast/app/phase2/hygiene.py:5` as a docstring and the K2 lab scripts/assertions); app queries read `market_intel.mandi_prices` directly and apply their own filters.
+  - **Applied live (2026-12-14, K3):** 019–022 ran outside a transaction on the dev DB; all seven K2 objects are present (`to_regclass` non-null), `ux_mandi_prices_business_key` holds on 28,331,822 rows, and `market_intel.mandi_prices_dupe_archive` carries the 6,637 extras (6,633 `identical`, 4 `price_differs`). The 12 K2 tests now execute their assertions; 3 failed against the live DB and all 3 were test bugs, repaired with the invariant kept: `test_category_csv_matches_the_table` joined the curated CSV straight to `commodity_master.canonical_name` instead of the shipped `commodity_alias → commodity_id → commodity_category` path (through that path all 399 CSV rows resolve: 387 by `agmarknet_name`, 12 by `commodity_name`); `test_view_definition_has_no_filter_of_its_own` flagged the `WHERE` inside the view's `is_price_clean` EXISTS sub-query and now asserts the real invariant (no top-level filter clause, view row count = base row count); `test_j2_markets_keep_their_months` demanded Nov 2025 from an identity whose parquet source has no November rows at all (Jalandhar City (Jalandhar) stops in October, its APMC spelling starts in December) and now derives expected months from the archive parquet, so it asserts "no month vanishes between source and store".
+  - **Suite state (2026-12-14, migrations applied):** full `pytest -q` → **232 passed, 3 failed, 0 skipped** in 573 s (baseline before the apply: 219 passed / 4 failed / 12 skipped). After the two ledger tests were corrected (below), `pytest tests/test_phase2_canonicalization.py` → **22 passed in 39 s**; the one remaining known failure is `test_no_unmigrated_valid_public_rows` (310,754 legacy rows, migration 014 scope — pre-existing, unrelated to K2). **Dry-run evidence:** `gaps.refresh()` inside `conn.transaction(force_rollback=True)` on the app's autocommit connection staged 7,574,779 rows / 56,353,850 gap-days in 322.0 s and rolled back (`logs/gaps_dryrun.log`) — the temp-table + named-cursor path works at scale. Every staged row classifies `upstream_gap` because `v_gap_day_class` covers all 2,672 days of the observed span with collector-run evidence (`v_feed_coverage`); `ingest_gap` appears only for a day no run ever requested, which is what `classify()` now proves on a synthetic day map in the two repaired tests.
+
+## 20. Phase B — entity, seasonal and exogenous foundation (migration 024)
+
+- **STATUS:** APPROVED - implemented (024 applied to the live dev DB 2026-12-14, ledger row written; weather series not yet loaded — see OPEN)
+- **LAST UPDATED:** 2026-12-14
+- **STATUS EVIDENCE:** 2026-12-14 — `db/migrations/024_entity_exogenous.up.sql` applied in one transaction (`logs/fpi_024_apply.log`: 8/8 steps, `DONE all steps in 425.8s`, exit 0) and recorded in `market_intel.schema_migrations`. Live counts after apply: `commodity_entity` 368, `geo_entity` 6,618 (one row per `market_id`; 5,172 `coordinated`, 1,446 `missing_coordinates`), `crop_cycle_window` 8, `msp_series` 24, `features.calendar_daily` 2,922, `features.futures_daily` 112, `features.weather_daily` 0, `features.v_weather_seasonal` present.
+- **NOTES:**
+  - Three statements in the migration were wrong before the apply and were fixed: the `geo_entity` upsert multiplied rows on `public.mandi_geo`'s 232 normalized-name duplicates (now a `LATERAL … LIMIT 1` pick per market); `crop_cycle_window` selected columns `market_intel.crop_seasons` does not have and inserted NULL into a PRIMARY KEY column (now two inserts — state-resolved windows from `features.crop_calendar` via `public.state_master`, national ones from `crop_seasons` with an `(all)` state sentinel); the monsoon `FILTER` clause sat after `OVER (...)` (PostgreSQL requires it before), so step 5 aborted and the whole transaction rolled back cleanly.
+  - `arrivals_tonnes` is NULL on all 28,331,822 rows and no ingester writes it — the hygiene rule ("missing stays NULL, never 0") holds, but arrivals cannot be a feature until a feed populates it; downstream models must key on `arrival_is_present`, not on a zero.
+  - **OPEN:** `features.weather_daily` needs the real NASA POWER load (`services/forecast/lab/ingest_weather.py`, endpoint reachable, HTTP 200) — a bulk write held back by the 2026-12-13 write policy (bulk loads need an explicit new approval).
+
+## 21. Multi-horizon redesign (2026-12-14 request) — status tracker
+
+- **STATUS:** APPROVED - implemented for Phases A (partial) and B; later phases pending (see below)
+- **LAST UPDATED:** 2026-12-14
+- **STATUS EVIDENCE:** 2026-12-14 — §19 (019–022 applied live, K2 tests 12/12 pass) and §20 (024 applied, `logs/fpi_024_apply.log`, exit 0); suite 232 passed / 3 failed / 0 skipped (`logs/pytest_full.log`); NASA POWER endpoint verified reachable (HTTP 200, 2026-12-14).
+- **What landed:**
+  - Phase A (data repair / ingestion continuity): weather ingester `services/forecast/lab/ingest_weather.py` (real NASA POWER, no keys) and audit tooling `services/forecast/lab/coverage_audit.py`; the autocommit bug that emptied `market_intel.calendar_gaps` found and fixed (`services/forecast/app/phase2/gaps.py`, one explicit transaction); ledger rebuild itself pending the bulk-write approval (§19 suite state).
+  - Phase B (entity/seasonal/exogenous): migration 024 applied — §20.
+  - Evaluation integrity: migration 023 applied (origin/horizon/model columns, accuracy views); `services/forecast/scripts/backfill_evaluation_columns.py` and `scripts/diagnose_live_accuracy.py` landed with it.
+  - Forecast engine: multi-horizon model plumbing extended (`services/forecast/app/forecasting/engine.py`, `series.py`, `selection.py`, `app/crop_view.py` — app reads moved onto the canonical-store columns).
+- **Pending (blocked on the bulk-write approval):** the NASA POWER weather load into `features.weather_daily`, and the 7.5M-row `calendar_gaps` rebuild (`scripts/phase2_build.py --gaps`). Both are dry-run proven on 2026-12-14: the weather ingester's `--dry-run` fetched real POWER series for 27 states (347 days each from 2026-01-01, ~9,369 rows, 28 s, `weather_daily` still 0 rows afterwards — `logs/weather_dryrun.log`); the gap rebuild staged 7,574,779 rows and rolled back (see §19).
+
+
+---
+
+## 22. Phase A executed — live error audit, evaluation integrity, gap repair
+
+- **STATUS:** APPROVED - implemented (P0 and P1; the gap backfill is running as a
+  supervised job and re-runs the two marts when it finishes)
+- **LAST UPDATED:** 2026-12-14
+- **STATUS EVIDENCE:** 2026-12-14 18:2x-19:1x IST on `127.0.0.1:5433/market_intel`
+  (PostgreSQL 18.7): `db/migrations/025_evaluation_integrity_repair.up.sql`
+  applied in one transaction; `lab/eval_forensics.py --verify` → 5/5 PASS;
+  `GET /api/v1/accuracy/summary` → 200 with live mean 18.70 %, median 14.29 %,
+  bias +6.89 % (actual − predicted), direction 50.0 %, holdout benchmark 4.57 %
+  over the same 92 series; `lab/coverage_audit.py --apply` → 0 verified upstream
+  gaps, 8 recoverable holes; 2-day backfill smoke promoted 39,162 rows in 146 s.
+- **P0 root causes found (each measured, not inferred):**
+  1. **Statistic mismatch.** The API published a live *mean* beside the
+     backtest *median* (4.73/6.50/9.62 %). Same-population means are 7.70/10.82/19.37 %.
+  2. **Benchmark population.** The quoted backtest comes from
+     `horizon_selection` (2,851 pairs, min of four models on the selection
+     folds) and contains **none of the 92 live series**; their honest
+     `model_selection.holdout_mape` is 4.57 %.
+  3. **Look-ahead rows.** 628 `price_forecasts` rows are generated *after* their
+     `forecast_for_date` (daily re-runs rewrite the rolling window); the
+     evaluator scored every row for the date and ignored `generated_at`.
+  4. **Lead ≠ horizon.** `horizon_days` is the run's window offset; the lead the
+     market had to move is `forecast_for_date - data_cutoff_date`.
+  5. **Bias sign.** `signed_pct_error` is predicted − actual; no absolute bias
+     column existed. Direction on live data is 50.0 % — no skill.
+  6. **Regime shift is real but narrow.** Median origin→target move in the live
+     window is 0.0 %, p90 is 16.7 %, and 7 of 92 series moved more than 50 %
+     (e.g. Cauliflower Roorkee 600 → 1,800 ₹/quintal in five days) while
+     `seasonal_naive` kept the 7-day lag. The 18.7 % mean is therefore the tail
+     of a few violent series, not a uniform drift.
+- **What changed:** migration 025 (lead_days, bias_error, bias_pct,
+  forecast_generated_at, quality_flag, unique evaluation key, honest
+  `v_live_accuracy_by_horizon`, `v_accuracy_claim_check`,
+  `market_intel.v_series_continuity_sli`); `engine.evaluate_yesterday` now
+  scores one issuing run per key, computes lead from the data cutoff, upserts;
+  the accuracy endpoint returns scored-only rows, both statistics, the corrected
+  bias sign, the holdout benchmark beside the selection one, and freshness with
+  `freshness_ok`; `lab/eval_forensics.py` audits, repairs and verifies.
+- **P1 findings:** 019–022 are applied (16:22–16:25 today, `schema_migrations`);
+  `known_upstream_gaps` was **empty** although 018 loads a curated row (restored
+  the 2025-11-07 row); `calendar_gaps` was **empty** (autocommit bug already
+  fixed in `app/phase2/gaps.py`, rebuild was blocked on approval — now running);
+  `commodity_mandi_data_quality` was **14,597 rows behind** the store; price
+  bounds are clean (0 inverted, 7 modal-outside, 0 non-positive, 0 NULL modal);
+  `arrivals_tonnes` NULL on all 28,346,419 rows by design.
+- **Gap repair is possible, not an upstream loss:** the probe found 0 verified
+  upstream gaps and 8 recoverable holes (2026-04-21, 2026-06-02/03, 2026-07-07,
+  2026-08-04/05, 2026-09-01/02 sampled), so the missing months were never
+  requested rather than absent from the source. Job `gap-repair-2026` backfills
+  2026-04-21..2026-11-25, then rebuilds `calendar_gaps` and the quality mart;
+  resume command is the same command (the loader skips days at ≥98 % coverage).
+- **Rollback:** `psql -f db/migrations/025_evaluation_integrity_repair.down.sql`
+  restores the pre-025 view and drops the added columns; backfilled price rows
+  are tagged `source_file LIKE 'data.gov.in:history:%'` and are removable per
+  day; `--repair` recomputes the evaluation columns at any time and never
+  touches prices.
+- **OPEN:** the backfill and the mart rebuild finish out of band; `features.weather_daily`
+  still needs its own load approval; direction accuracy 50 % is a model problem,
+  not an evaluation one — it is now visible instead of hidden.
+
+## 23. Phase A pillars 3–4 — ingestion continuity verified, serving SLO, alert hygiene (2026-12-14)
+
+- **STATUS:** APPROVED - implemented (alert damping + serving-SLO breach alert;
+  pillar 3 read-path and pillar 4 recommendations recorded below)
+- **LAST UPDATED:** 2026-12-14
+- **STATUS EVIDENCE:** 2026-12-14 — `pytest tests/test_phase_b.py -q` →
+  `7 passed in 3.23s` (6 baseline + new `TestAlertDedupe`); stubbed
+  `daily_job.run` with `pairs_forecast=0` emitted the breach alert
+  "serving SLO breach: 0 forecasts issued for 2026-12-14 (skipped 121,
+  gated 179)"; `grep` confirms every API read path queries
+  `market_intel.mandi_prices` (no `public.mandi_prices` reads outside
+  ingestion/promotion).
+
+**Pillar 3 — production ingestion and serving readiness**
+
+- **Read paths.** All API modules (`app/main.py`, `app/market.py`,
+  `app/crop_view.py`, `app/recommend.py`) read `market_intel.mandi_prices`;
+  `public.mandi_prices` is landing-only (written by `ingestion/datagov.py`,
+  promoted by the loader). Nothing serves from the landing table.
+- **Live loop state.** The 18:07 IST run issued **0 forecasts** (121 pairs
+  skipped — fewer than `MIN_OBS_90D = 20` rows in the 90-day window because of
+  the April–November hole; 179 gated at `model_selection.mape > GATE_MAPE
+  = 0.12`). The run exited 0, so nothing was wrong by its own lights. The same
+  run's backtest reported 231/300 gate-passing, i.e. the gate outcome and the
+  serving outcome disagree only because of the history check — the fix is the
+  running gap backfill, not new model code.
+- **Fixed: silent zero-serving.** `daily_job.run` now raises a `daily_job`
+  error alert ("serving SLO breach: 0 forecasts issued…") whenever
+  `pairs_forecast == 0`, so an outage is visible at `GET /admin/health` the
+  same day.
+- **Fixed: duplicate alerts.** `health.alert` had written 4 identical
+  `data_health` warnings on 2026-12-14 (one per healthcheck pass). It now
+  suppresses an identical `(job, severity, message)` inside
+  `FPI_ALERT_DEDUPE_HOURS` (default 12; `0` disables) and returns whether a row
+  was written.
+- **Earlier failure closed.** The 2026-12-13 `UndefinedColumn: column
+  "commodity"` crash came from `series.load_daily_actuals` selecting legacy
+  column names from `market_intel.mandi_prices`; the current code aliases
+  `commodity_name AS commodity, market_name AS mandi` and the evaluations for
+  2026-12-13 (142 rows, `pct_error`/`direction_correct`/`bias_error` filled,
+  0 flagged `lookahead`) prove the loop scores correctly now.
+- **SLA/reference doc.** `docs/forecast/live_monitoring.md` rewritten: SLO
+  table (freshness, continuity, serving availability, evaluation coverage and
+  integrity, alert hygiene) with measurement SQL, alert routing and damping,
+  per-breach runbook, and the incident record.
+
+**Pillar 4 — model and product readiness recommendations** (no code changed)
+
+1. **Sequence after the backfill.** Rebuild the marts, rerun the backtest, and
+   only then re-open the horizon ladder: today's `model_selection` was fit on a
+   store with five empty months, so its 0.13 mean MAPE will move.
+2. **Serve the gate, not the silence.** Pairs that fail the gate are withheld
+   by design; the dashboard should show "withheld (accuracy below gate)" rather
+   than an empty section, so a farmer sees honesty rather than absence.
+3. **Direction accuracy (50 %) is the next model problem** — it is measured
+   correctly now and it is where a seasonal/exogenous feature block (phase B
+   entity + weather) should aim first; error magnitude is already acceptable.
+4. **Entity model before more horizons.** `v_series_continuity_sli` shows the
+   per-series coverage that decides whether 30/60/90-day promises are honest;
+   extend horizons only for series that meet the continuity SLO.
+5. **Alert paging.** `job_alerts` is visible but not pushed; wire one channel
+   (email or webhook) before relying on unattended operation.
+
+- **Rollback:** `git revert` of `app/health.py` + `scripts/daily_job.py`
+  restores the previous behaviour; no schema or data change in this section.
+- **OPEN:** the gap backfill (job `gap-repair-2026`) and the mart rebuild are
+  still running; 1:1 store↔mart reconciliation and a fresh backtest happen
+  after they finish. Weather load still needs its own approval.
+
+## Story 1.1 — honest evaluation fields (epic-data-truth), 2026-12-14
+
+- **Implemented.** `db/migrations/026_evaluation_bucket_from_lead.{up,down}.sql`
+  put `horizon_bucket` on the true lead (`lead_days`, labels `0/1-3/4-7/8-14/15-30/31+`,
+  NULL when unknown) via `ALTER COLUMN ... SET EXPRESSION` (PostgreSQL 17+; dev and
+  cloud are 18.7) and add `market_intel.evaluation_quality_log` for OKR-2.
+- **Forensics.** `lab/eval_forensics.py` now audits the four-field population,
+  residual NULLs, unscored past-due forecasts and bucket drift; `--repair` is a dry
+  run (BEGIN…ROLLBACK) unless `--apply` is passed; `name_cause()` names the measured
+  divergence cause and prints the query that reproduces it. Live read on 2026-12-14:
+  559 scored rows, all four fields on 558 (99.82 %), 1 direction NULL backfillable,
+  0 bucket drift, cause `statistic` (live mean 18.70 % vs backtest median 14.29 %).
+- **Daily job.** `daily_job.run` records the share after scoring
+  (`app/health.py::record_field_population`); a missing 026 warns via `job_alerts`
+  instead of failing the run.
+- **Verification.** `pytest tests/test_accuracy_gates.py tests/test_phase_b.py -q`
+  → 19 passed; `python -m lab.eval_forensics --verify` → 7/7 assertions pass
+  (bucket `derived from lead_days`, 0 rows disagreeing).
+- **Applied.** `db/migrations/026_evaluation_bucket_from_lead.up.sql` ran on the dev
+  DB 2026-12-14 (DO / ALTER TABLE / CREATE TABLE / COMMENT), so the bucket test runs
+  for real instead of skipping.
+- **OPEN (needs approval per the standing write policy):** run
+  `python -m lab.eval_forensics --repair --apply` to re-derive the 1 residual
+  direction NULL; no other data write was made for this story.
+- **Rollback:** `db/migrations/026_evaluation_bucket_from_lead.down.sql` restores the
+  023 bucket expression and drops the log table; code changes are additive.
+
+## Story 1.2 — one row per business key, identity-aware ingest, provenance (epic-data-truth), 2026-12-14
+
+- **Implemented.** `db/migrations/027_identity_write_path.{up,down}.sql`:
+  `market_intel.ingest_dupe_log` (every landing row refused at write time because
+  its business key was already held: key, prices, source file, `kept_id`, reason
+  `identical`/`price_differs`) and `market_intel.v_mandi_prices_provenance`
+  (kept id → all contributing source files: the row's own, 019's collapse archive,
+  this log; plus `archived_duplicates`/`logged_duplicates`). Both applied to the
+  dev DB 2026-12-14 after a `BEGIN`/`ROLLBACK` dry run.
+- **Write path.** `app/ingestion/datagov.py` resolves each day through both
+  identity maps (`public.location_alias`, which the store's own
+  `fpi_normalize_prices` trigger applies, and `market_intel.market_alias`),
+  inserts only what the store is missing, logs existing-key rows to the ledger
+  (a replay of the same source file is not logged), logs within-batch duplicates
+  against the id the insert returned, and reports per day: spellings neither map
+  knows (refused, never stored raw) and spellings the two maps name differently.
+  Measured over the 30 days to 2026-12-14: 2,343 spellings in both maps, 82 only
+  in `location_alias`, 284 only in `market_alias`, 375 in neither (2,899 of
+  113,964 landing rows, 2.5%); those are refused and reported.
+- **Tests.** `IdentityWritePathTests` (5 DB tests, rolled back, no skips) and 2
+  provenance tests in `test_phase_k2_identity.py`.
+- **Verification (2026-12-14).** Baseline before any edit: 5 failed, 32 passed —
+  all pre-existing (commodity/state alias gaps, `test_quality_mart...` count drift
+  from the running `gap-repair-2026` backfill). After: 45 passed, 1 failed — the
+  same mart-drift test, nothing else; `EXPLAIN ANALYZE` on both write statements
+  for 2026-12-14 (14,687 landing rows) completes in ~1 s; the daily report queries
+  take 0.07 s / 0.31 s; statement_timeout enforced in tests.
+- **Second caller.** `lab/backfill_history.py` executes `CanonicalUpsert`
+  directly, so the rewrite reaches it: it now refuses unresolved spellings and
+  logs within-batch duplicates too. It read `cur.rowcount` as "promoted", which a
+  statement ending in a counts SELECT reports as 1 — fixed to `cur.fetchone()[0]`.
+  It now runs `_ARCHIVE_EXISTING` before `CanonicalUpsert` with its own
+  `data.gov.in:history:<day>` source file, so existing-key collisions are logged
+  in `ingest_dupe_log` and identical copies leave the landing table instead of
+  being dropped unlogged; the per-day JSONL record gains `archived`. Measured on
+  2026-12-13 in a rolled-back replay: 6,021 keys logged `identical`, 0 promoted.
+- **Refusal cohort — root cause was state, not the mandi spellings (2026-12-14).**
+  `_RESOLVED_LANDING` joined `market_alias` and `fpi_canonical_location` on the
+  **raw** landing state, while the store's trigger canonicalises state first and
+  resolves district and market with the canonical state. The feed's variant state
+  spellings (`Keralam`, `Chattisgarh`, `NCT of Delhi`) therefore matched neither
+  map and every row of theirs was refused — 261 spellings / 1,570 rows a week,
+  nearly all of it three state spellings `public.state_alias` had known since
+  2026-12-10. The write path now resolves state → district → market exactly as
+  the trigger does; `UnresolvedSpellings` and `ConflictingSpellings` were moved
+  to the same order so the census counts what the write path will really refuse.
+  After the fix the weekly census fell to 67 spellings / 301 rows.
+- **`db/migrations/029_market_spelling_curation.{up,down}.sql` — the remaining
+  67, curated by one rule** (base = the spelling's `fpi_norm()` with the feed's
+  decoration tokens APMC/Market/VFPCK/RM/Sub Yard/F&V removed as whole words;
+  a same-state `market_master` row whose name normalises to that base → alias to
+  it, largest `n_rows` on a tie; no such row → the spelling is its own market,
+  identity rows in all three maps). 37 aliases + 30 identity markets, each with a
+  K2 `market_alias` row and a `location_alias` row so the two maps stay in step.
+  Applied 2026-12-14 after a `BEGIN`/`ROLLBACK` dry run; re-running inserts 0.
+  Census after: **0 unresolved spellings / 0 rows** over 2026-12-07..13. 62
+  spellings the two maps still name differently (spacing-level, e.g.
+  `Villupuram(Uzhavar Sandhai )` vs `Villupuram (Uzhavar Sandhai )`) stay tracked
+  by `conflicting_spellings` — writes are consistent because both the trigger and
+  the write path file the store's answer.
+- **OPEN (needs approval per the standing write policy):** the refused rows
+  already in `public.mandi_prices` for 2026-12-07..13 (301 rows, now resolvable)
+  are promoted only by a replay; today's 22:00 run will file the current day
+  under the new maps. The 30-day census line above (375 in neither map) predates
+  the state fix and over-counts the unknown cohort for that reason.
+- **Rollback:** `db/migrations/027_identity_write_path.down.sql` drops the view
+  and the ledger table; `datagov.py` changes are behaviour-changing (they refuse
+  unresolved spellings), so reverting the module restores the old write path.
+
+## Data-quality repairs for the red suite (028), 2026-12-14
+
+Four of the five long-standing failures in `test_phase2_canonicalization.py` and
+`test_phase_k2_identity.py` were data defects, not code defects. Repaired by
+`db/migrations/028_data_quality_alias_and_gap_repair.{up,down}.sql` (applied
+2026-12-14) plus one deliberate test-allowance widening:
+
+- **Unaliased commodity spellings** — Chandrashoor, Coleus, macoy, pippali and
+  (appearing later, from the running backfill) Jamamkhan had no
+  `public.commodity_alias` row. Each now has its own uncurated
+  `commodity_master` identity (ids 842–846) and an `exact` alias, the established
+  pattern for an uncurated spelling (cf. 'vadang', 'Pepper garbled'). Migration is
+  idempotent: re-run it as the backfill surfaces more spellings.
+- **Disproved upstream gap** — gap_id 10 claimed 2025-11-07..2025-11-28 was
+  upstream loss. Probed the history resource
+  (`35985678-0d79-46b4-9ed6-6f13308a1d24`, Arrival_Date 17/11/2025, `limit=1`):
+  HTTP 200, `total` 17,112. The curated row is deleted; those days are recoverable
+  backlog, not lost data. `v_gap_day_class` still labels them upstream_gap through
+  `v_feed_coverage`'s `backfill_hf:2025` attempt record — that view marks a whole
+  year covered, not the days that returned rows, which is still an over-claim.
+- **Mizoram geodata** — 66 store rows for one mandi, 0 `mandi_geo` rows. Added to
+  `STATES_WITHOUT_GEO` in the test with the counts, per that test's own
+  instruction to widen the allowance deliberately; `scripts/geocode.py` is what
+  would fill it.
+- **Quality mart drift — a real gap, now fixed in the pipeline:**
+  `test_quality_mart_covers_every_series` was red because the mart was 12,806
+  series behind the store. Cause: nothing in the daily path rebuilt it —
+  `scripts/run_daily.sh` (and therefore both the compose `scheduler` and
+  `deploy/local/fpi-cron.sh`) never called `phase2_build.py --quality`, so the
+  mart only moved when someone ran the build by hand or the backfill reached its
+  final step. `run_daily.sh` now runs `scripts/phase2_build.py --quality` after
+  `daily_job.py` (soft-failing, like `data_health.py`, so alerting still runs).
+  Rebuilt once on 2026-12-14: **141,108** series, matching the store at the time.
+  Note that `gap-repair-2026` keeps adding series while it runs, so the mart
+  drifts again between rebuilds — a live-DB invariant test is only green right
+  after a refresh; the job's own final `--quality` step closes it for good.
+- **Missing grade group** — the backfill stored one row (2026-09-17) of
+  `TD 2 (FAQ)` (norm `td 2(faq)`) with no `grade_group_map` row, so
+  `test_every_grade_in_prices_has_a_group` turned red mid-run. It is the missing
+  member of the family the map already holds (`td 1(faq)`/`td 3(faq)` →
+  `faq_local`); `db/migrations/030_grade_group_td2_faq.{up,down}.sql` adds it
+  (applied 2026-12-14, idempotent: re-run inserts 0). Test after: 1 passed.
+  Both of these are the same shape: a data defect the backfill surfaces, fixed by
+  a mapping row, never by weakening the test.

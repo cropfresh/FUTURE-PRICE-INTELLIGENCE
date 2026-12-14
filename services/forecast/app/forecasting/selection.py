@@ -24,10 +24,10 @@ def top_pairs(cur, limit: int, commodity: str | None = None,
                   f"'{int(recent_days)} days'")
     cond = " AND ".join(where)
     cur.execute(
-        f"""SELECT commodity, mandi,
+        f"""SELECT commodity_name AS commodity, market_name AS mandi,
                    count(DISTINCT arrival_date) FILTER (WHERE {recent})
                        AS recent_days
-            FROM mandi_prices
+            FROM market_intel.mandi_prices
             WHERE {cond}
             GROUP BY 1, 2
             HAVING count(DISTINCT arrival_date) >= {MIN_DAYS}

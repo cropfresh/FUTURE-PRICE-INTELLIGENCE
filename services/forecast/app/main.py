@@ -114,25 +114,26 @@ def prices_current(
     limit: int = Query(50, le=500),
     offset: int = 0,
 ):
-    base = ("SELECT commodity AS commodity, mandi AS mandi, district AS district, "
-            "state AS state, variety, grade, arrival_date, "
-            "min_price, max_price, modal_price FROM mandi_prices")
+    base = ("SELECT commodity_name AS commodity, market_name AS mandi, "
+            "district_name AS district, state_name AS state, variety, grade, "
+            "arrival_date, min_price, max_price, modal_price "
+            "FROM market_intel.mandi_prices")
     conds, params = [], []
     if commodity:
-        conds.append("commodity = %s"); params.append(commodity)
+        conds.append("commodity_name = %s"); params.append(commodity)
     if state:
-        conds.append("state = %s"); params.append(state)
+        conds.append("state_name = %s"); params.append(state)
     if mandi:
-        conds.append("mandi = %s"); params.append(mandi)
+        conds.append("market_name = %s"); params.append(mandi)
     where = (" WHERE " + " AND ".join(conds)) if conds else ""
     with _conn() as conn, conn.cursor() as cur:
-        cur.execute(f"SELECT max(arrival_date) FROM mandi_prices{where}", params)
+        cur.execute(f"SELECT max(arrival_date) FROM market_intel.mandi_prices{where}", params)
         arrival = cur.fetchone()[0]
         if arrival is None:
             return {"as_of": None, "results": []}
         cur.execute(
             f"{base} WHERE arrival_date = %s{(' AND ' + ' AND '.join(conds)) if conds else ''} "
-            "ORDER BY mandi, commodity LIMIT %s OFFSET %s",
+            "ORDER BY market_name, commodity_name LIMIT %s OFFSET %s",
             [arrival] + params + [limit, offset],
         )
         cols = [d.name for d in cur.description]
@@ -159,8 +160,9 @@ def prices_history(
     with _conn() as conn, conn.cursor() as cur:
         cur.execute(
             """SELECT arrival_date, min_price, max_price, modal_price
-               FROM mandi_prices
-               WHERE commodity = %s AND mandi = %s AND arrival_date BETWEEN %s AND %s
+               FROM market_intel.mandi_prices
+               WHERE commodity_name = %s AND market_name = %s
+                 AND arrival_date BETWEEN %s AND %s
                ORDER BY arrival_date""",
             (commodity, mandi, d_from, d_to),
         )
@@ -257,15 +259,74 @@ def accuracy(commodity: str):
 
 @app.get("/api/v1/accuracy/summary")
 def accuracy_summary():
-    """Live + backtest accuracy at a glance (live_monitoring.md)."""
+    """Live + backtest accuracy at a glance (live_monitoring.md).
+
+    Reads `public.forecast_evaluations` — the rows the daily job's
+    evaluate_yesterday() and scripts/backfill_evaluations.py actually write.
+    Live metrics cover the trailing 14 days so a stale sample cannot masquerade
+    as current accuracy."""
     with _conn() as conn, conn.cursor() as cur:
+        # Scored rows only: lead_days >= 1 (a row issued on or after its target
+        # date is not a forecast) and no look-ahead flag. 025 backfilled both.
         cur.execute("""
-            SELECT count(*), avg(abs_pct_error),
-                   percentile_cont(0.5) WITHIN GROUP (ORDER BY abs_pct_error),
-                   avg(signed_pct_error),
-                   avg(CASE WHEN direction_correct THEN 1.0 ELSE 0.0 END)
-            FROM market_intel.forecast_actuals""")
-        n, mape, medape, bias, diracc = cur.fetchone()
+            SELECT count(*),
+                   avg(abs_error / NULLIF(actual_price, 0)),
+                   percentile_cont(0.5) WITHIN GROUP
+                       (ORDER BY abs_error / NULLIF(actual_price, 0)),
+                   avg((actual_price - forecast_price) / NULLIF(actual_price, 0)),
+                   avg(direction_correct::int),
+                   min(forecast_for_date), max(forecast_for_date),
+                   count(DISTINCT commodity || '|' || mandi),
+                   count(*) FILTER (WHERE quality_flag <> 'ok')
+            FROM forecast_evaluations
+            WHERE evaluated_at >= now() - interval '14 days'
+              AND quality_flag = 'ok' AND lead_days >= 1""")
+        (n, mape, medape, bias, diracc, d0, d1, series, excluded) = cur.fetchone()
+        cur.execute("""
+            SELECT CASE WHEN lead_days <= 3 THEN '1-3'
+                        WHEN lead_days <= 7 THEN '4-7'
+                        WHEN lead_days <= 14 THEN '8-14'
+                        ELSE '15+' END AS bucket,
+                   count(*),
+                   round((avg(abs_error / NULLIF(actual_price, 0)) * 100)::numeric, 2),
+                   round((percentile_cont(0.5) WITHIN GROUP
+                       (ORDER BY abs_error / NULLIF(actual_price, 0)) * 100)::numeric, 2),
+                   round((avg(direction_correct::int) * 100)::numeric, 2),
+                   round((avg((actual_price - forecast_price)
+                              / NULLIF(actual_price, 0)) * 100)::numeric, 2)
+            FROM forecast_evaluations
+            WHERE evaluated_at >= now() - interval '14 days'
+              AND quality_flag = 'ok' AND lead_days >= 1
+            GROUP BY 1 ORDER BY 1""")
+        by_horizon = [
+            {"horizon_bucket": b, "n": c,
+             "mape_pct": float(m) if m is not None else None,
+             "median_ape_pct": float(md) if md is not None else None,
+             "directional_accuracy_pct": float(dd) if dd is not None else None,
+             "bias_pct": float(bb) if bb is not None else None}
+            for b, c, m, md, dd, bb in cur.fetchall()]
+        # The selection-fold figure is a min over four models measured on the
+        # folds that picked the winner. The holdout is the only number that
+        # estimates unseen error; both are returned, labelled.
+        cur.execute("""
+            SELECT horizon_bucket, count(*),
+                   round((avg(mape) * 100)::numeric, 2),
+                   round((percentile_cont(0.5) WITHIN GROUP
+                       (ORDER BY mape) * 100)::numeric, 2)
+            FROM horizon_selection GROUP BY 1 ORDER BY 1""")
+        backtest = [
+            {"horizon_bucket": b, "pairs": c,
+             "mean_mape_pct": float(mm) if mm is not None else None,
+             "median_mape_pct": float(md) if md is not None else None}
+            for b, c, mm, md in cur.fetchall()]
+        cur.execute(
+            """SELECT round((avg(holdout_mape) * 100)::numeric, 2), count(*)
+               FROM model_selection
+               WHERE (commodity, mandi) IN (
+                     SELECT DISTINCT commodity, mandi
+                       FROM forecast_evaluations
+                      WHERE evaluated_at >= now() - interval '14 days')""")
+        holdout_mape, holdout_pairs = cur.fetchone()
         cur.execute(
             """SELECT count(*) FILTER (WHERE evaluation_status='VALIDATED'),
                       count(*) FILTER (WHERE evaluation_status='NOT_RECOMMENDED'),
@@ -273,25 +334,41 @@ def accuracy_summary():
                FROM price_forecasts
                WHERE generated_at = (SELECT max(generated_at) FROM price_forecasts)""")
         validated, not_recommended, untested = cur.fetchone()
-        cur.execute("SELECT max(arrival_date) FROM mandi_prices")
+        cur.execute("SELECT max(arrival_date) FROM market_intel.mandi_prices")
         (freshness,) = cur.fetchone()
         cur.execute(
             "SELECT max(finished_at) FROM market_intel.daily_import_log "
             "WHERE status = 'ok'")
         last_import = cur.fetchone()[0]
+        cur.execute("SELECT (CURRENT_DATE - max(arrival_date)) "
+                    "FROM market_intel.mandi_prices")
+        (freshness_age,) = cur.fetchone()
     return {
         "live": {
             "evaluated_forecasts": n,
+            "series": series,
+            "excluded_rows": excluded,
             "live_mape": round(float(mape) * 100, 2) if mape is not None else None,
             "median_ape_pct": round(float(medape) * 100, 2) if medape is not None else None,
             "bias_pct": round(float(bias) * 100, 2) if bias is not None else None,
+            "bias_convention": "actual_minus_predicted",
             "directional_accuracy_pct": round(float(diracc) * 100, 2) if diracc is not None else None,
+            "window": {"from": d0.isoformat() if d0 else None,
+                       "to": d1.isoformat() if d1 else None, "days": 14},
+            "by_horizon": by_horizon,
+            "backtest_benchmark": backtest,
+            "backtest_benchmark_basis": "selection_folds_min_of_4_models",
+            "backtest_holdout_mape_pct": (float(holdout_mape)
+                                          if holdout_mape is not None else None),
+            "backtest_holdout_pairs": holdout_pairs,
         },
         "served": {
             "validated": validated, "not_recommended": not_recommended,
             "untested": untested,
         },
         "data_freshness": freshness.isoformat() if freshness else None,
+        "data_freshness_age_days": freshness_age,
+        "freshness_ok": (freshness_age is not None and freshness_age <= 2),
         "last_successful_ingestion": last_import.isoformat() if last_import else None,
         "disclaimer": ("Forecasts are estimates based on historical mandi "
                        "prices and may be inaccurate. Do not use them as the "
@@ -346,7 +423,8 @@ def crop_view_endpoint(
         # Commodity existence first: unknown commodity is 404 even when the
         # caller also omitted a location (which is otherwise a 422).
         with conn.cursor() as cur:
-            cur.execute("SELECT max(arrival_date) FROM mandi_prices WHERE commodity = %s",
+            cur.execute("SELECT max(arrival_date) FROM market_intel.mandi_prices "
+                        "WHERE commodity_name = %s",
                         (commodity,))
             if cur.fetchone()[0] is None:
                 raise HTTPException(
@@ -377,7 +455,8 @@ def market_rates_nearby(
     conn = _conn()
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM mandi_prices WHERE commodity = %s LIMIT 1",
+            cur.execute("SELECT 1 FROM market_intel.mandi_prices "
+                        "WHERE commodity_name = %s LIMIT 1",
                         (commodity,))
             if cur.fetchone() is None:
                 raise HTTPException(
@@ -402,7 +481,8 @@ def market_forecast_endpoint(
     conn = _conn()
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM mandi_prices WHERE commodity = %s LIMIT 1",
+            cur.execute("SELECT 1 FROM market_intel.mandi_prices "
+                        "WHERE commodity_name = %s LIMIT 1",
                         (commodity,))
             if cur.fetchone() is None:
                 raise HTTPException(
@@ -454,8 +534,11 @@ def recommendation_hit_rate(commodity: str, days: int = Query(default=30, le=180
 def commodities_list():
     with _conn() as conn, conn.cursor() as cur:
         cur.execute(
-            """SELECT commodity, count(DISTINCT mandi) AS markets, max(arrival_date) AS as_of
-               FROM mandi_prices GROUP BY commodity ORDER BY commodity"""
+            """SELECT commodity_name AS commodity,
+                      count(DISTINCT market_name) AS markets,
+                      max(last_date) AS as_of
+               FROM market_intel.commodity_mandi_data_quality
+               GROUP BY 1 ORDER BY 1"""
         )
         rows = cur.fetchall()
     return {"commodities": [
@@ -489,7 +572,7 @@ def readyz():
 def health():
     try:
         with _conn() as conn, conn.cursor() as cur:
-            cur.execute("SELECT max(arrival_date), count(*) FROM mandi_prices")
+            cur.execute("SELECT max(arrival_date), count(*)\n                        FROM market_intel.mandi_prices")
             latest, total = cur.fetchone()
             cur.execute("SELECT max(trade_date), count(*) FROM futures_prices")
             f_latest, f_total = cur.fetchone()

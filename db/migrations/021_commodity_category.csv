@@ -1,0 +1,400 @@
+commodity_name,rows,agmarknet_name,cmdt_group_id,agmarknet_group,proposed_category,match
+Onion,1192605,Onion,6,Vegetables,vegetable,norm-match
+Potato,1183621,Potato,6,Vegetables,vegetable,norm-match
+Tomato,1139600,Tomato,6,Vegetables,vegetable,norm-match
+Brinjal,1044616,Brinjal,6,Vegetables,vegetable,norm-match
+Wheat,1000386,Wheat,1,Cereals,cereal,norm-match
+Green Chilli,938363,Green Chilli,6,Vegetables,vegetable,norm-match
+Banana,746167,Banana,5,Fruits,fruit,norm-match
+Bhindi (Ladies Finger),713450,Bhindi(Ladies Finger),6,Vegetables,vegetable,norm-match
+Cauliflower,699208,Cauliflower,6,Vegetables,vegetable,norm-match
+Cabbage,669925,Cabbage,6,Vegetables,vegetable,norm-match
+Cucumbar (Kheera),656450,Cucumbar(Kheera),6,Vegetables,vegetable,norm-match
+Bottle gourd,636482,Bottle gourd,6,Vegetables,vegetable,norm-match
+Paddy (Dhan) (Common),614244,Paddy(Common),1,Cereals,cereal,manual
+Pumpkin,584407,Pumpkin,6,Vegetables,vegetable,norm-match
+Bitter gourd,583243,Bitter gourd,6,Vegetables,vegetable,norm-match
+Bengal Gram (Gram) (Whole),518971,Bengal Gram(Gram)(Whole),2,Pulses,pulse,norm-match
+Ginger (Green),476921,Ginger(Green),6,Vegetables,vegetable,norm-match
+Apple,468113,Apple,5,Fruits,fruit,norm-match
+Carrot,462334,Carrot,6,Vegetables,vegetable,norm-match
+Mustard,438347,Mustard,3,Oil Seeds,oilseed,norm-match
+Rice,421893,Rice,1,Cereals,cereal,norm-match
+Raddish,415631,Raddish,6,Vegetables,vegetable,norm-match
+Maize,406291,Maize,1,Cereals,cereal,norm-match
+Garlic,382232,Garlic,6,Vegetables,vegetable,norm-match
+Soyabean,366990,Soyabean,3,Oil Seeds,oilseed,norm-match
+Lemon,356832,Lemon,6,Vegetables,vegetable,norm-match
+Banana - Green,317588,Banana - Green,6,Vegetables,vegetable,norm-match
+Capsicum,283929,Capsicum,6,Vegetables,vegetable,norm-match
+Papaya,282427,Papaya,5,Fruits,fruit,norm-match
+Pomegranate,276274,Pomegranate,5,Fruits,fruit,norm-match
+Ridgeguard (Tori),266027,Ridgeguard(Tori),6,Vegetables,vegetable,norm-match
+Coriander (Leaves),251244,Coriander(Leaves),6,Vegetables,vegetable,norm-match
+Bajra (Pearl Millet/Cumbu),241520,Bajra(Pearl Millet/Cumbu),1,Cereals,cereal,norm-match
+Arhar (Tur/Red Gram) (Whole),240938,Red gram/Arhar/Tur(whole),2,Pulses,pulse,manual
+Beetroot,219064,Beetroot,6,Vegetables,vegetable,norm-match
+Gur (Jaggery),214679,Gur(Jaggery),10,Others,other,norm-match
+Mousambi (Sweet Lime),205939,Mousambi(Sweet Lime),5,Fruits,fruit,norm-match
+Snakeguard,204301,Snakeguard,6,Vegetables,vegetable,norm-match
+Drumstick,201451,Drumstick,6,Vegetables,vegetable,norm-match
+Green Gram (Moong) (Whole),191204,Green Gram(Moong)(Whole),2,Pulses,pulse,norm-match
+Cotton,190319,Cotton,4,Fibre Crops,other,norm-match
+Black Gram (Urd Beans) (Whole),186099,Black Gram(Urd Beans)(Whole),2,Pulses,pulse,norm-match
+Ashgourd,178337,Ashgourd,6,Vegetables,vegetable,norm-match
+Groundnut,174862,Groundnut,3,Oil Seeds,oilseed,norm-match
+Spinach,173942,Spinach,6,Vegetables,vegetable,norm-match
+Lentil (Masur) (Whole),170766,Lentil(Masur)(Whole),2,Pulses,pulse,norm-match
+Coconut,166048,Coconut,7,Spices,spice,norm-match
+Jowar (Sorghum),159982,Jowar(Sorghum),1,Cereals,cereal,norm-match
+Amaranthus,157580,Amaranthus,6,Vegetables,vegetable,norm-match
+Colacasia,156741,Colacasia,6,Vegetables,vegetable,norm-match
+Cowpea (Veg),155636,Cowpea(Veg),6,Vegetables,vegetable,norm-match
+Mango,153937,Mango,5,Fruits,fruit,norm-match
+Guava,147799,Guava,5,Fruits,fruit,norm-match
+Cluster beans,142532,Cluster beans,6,Vegetables,vegetable,norm-match
+Beans,135737,Beans,2,Pulses,pulse,norm-match
+Grapes,123898,Grapes,5,Fruits,fruit,norm-match
+Water Melon,122327,Water Melon,5,Fruits,fruit,norm-match
+Arhar Dal (Tur Dal),122243,Red gram split/Arhar dal/Tur dal,2,Pulses,pulse,manual
+Peas Wet,118375,Peas Wet,6,Vegetables,vegetable,norm-match
+Pointed gourd (Parval),118300,Pointed gourd(Parval),6,Vegetables,vegetable,norm-match
+Onion Green,117795,Onion Green,6,Vegetables,vegetable,norm-match
+Tapioca,111839,Tapioca,6,Vegetables,vegetable,norm-match
+Guar,110571,Guar,6,Vegetables,vegetable,norm-match
+Mango (Raw-Ripe),108252,Mango(Raw-Ripe),6,Vegetables,vegetable,norm-match
+Barley (Jau),105507,Barley(Jau),1,Cereals,cereal,norm-match
+Orange,104433,Orange,5,Fruits,fruit,norm-match
+"Sesamum (Sesame,Gingelly,Til)",104112,"Sesamum(Sesame,Gingelly,Til)",3,Oil Seeds,oilseed,norm-match
+Pineapple,102433,Pineapple,5,Fruits,fruit,norm-match
+Elephant Yam (Suran),101274,Elephant Yam(Suran)/Amorphophallus,6,Vegetables,vegetable,manual
+Arecanut (Betelnut/Supari),99722,Arecanut(Betelnut/Supari),11,Drug and Narcotics,other,norm-match
+French Beans (Frasbean),99145,French Beans(Frasbean),6,Vegetables,vegetable,norm-match
+Mint (Pudina),97374,Mint(Pudina),6,Vegetables,vegetable,norm-match
+Chikoos (Sapota),88866,Chikoos(Sapota),5,Fruits,fruit,norm-match
+Green Avare (W),83297,Green Avare(W),6,Vegetables,vegetable,norm-match
+Sweet Potato,79927,Sweet Potato,6,Vegetables,vegetable,norm-match
+Mustard Oil,79776,Mustard Oil,15,Oils and Fats,other,norm-match
+Black Gram Dal (Urd Dal),77988,Black Gram Dal(Urd Dal),2,Pulses,pulse,norm-match
+Castor Seed,77972,Castor Seed,3,Oil Seeds,oilseed,norm-match
+Little gourd (Kundru),76144,Little gourd(Kundru),6,Vegetables,vegetable,norm-match
+Methi (Leaves),73234,Methi(Leaves),6,Vegetables,vegetable,norm-match
+Sponge gourd,70235,Sponge gourd,6,Vegetables,vegetable,norm-match
+Chow Chow,67316,Chow Chow,6,Vegetables,vegetable,norm-match
+Lime,66709,Lime,5,Fruits,fruit,norm-match
+Ginger (Dry),63920,Ginger(Dry),7,Spices,spice,norm-match
+Paddy (Dhan) (Basmati),63221,Paddy(Basmati),1,Cereals,cereal,manual
+Fish,62773,Fish,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Corriander seed,62336,Corriander seed,7,Spices,spice,norm-match
+Karbuja (Musk Melon),62192,Karbuja(Musk Melon),5,Fruits,fruit,norm-match
+Knool Khol,61689,Knool Khol,6,Vegetables,vegetable,norm-match
+Sweet Pumpkin,58934,Sweet Pumpkin,6,Vegetables,vegetable,norm-match
+Green Peas,58015,Green Peas,2,Pulses,pulse,norm-match
+Bengal Gram Dal (Chana Dal),56809,Bengal Gram Dal(Chana Dal),2,Pulses,pulse,norm-match
+Amla (Nelli Kai),56681,Amla(Nelli Kai),5,Fruits,fruit,norm-match
+Peas (Dry),54590,Peas(Dry),2,Pulses,pulse,norm-match
+Thondekai,54162,Thondekai,6,Vegetables,vegetable,norm-match
+Yam (Ratalu),54008,Yam(Ratalu),6,Vegetables,vegetable,norm-match
+Kinnow,50139,Kinnow,5,Fruits,fruit,norm-match
+Cummin Seed (Jeera),48734,Cummin Seed(Jeera),7,Spices,spice,norm-match
+Masur Dal,48257,Masur Dal,2,Pulses,pulse,norm-match
+Tender Coconut,47839,Tender Coconut,5,Fruits,fruit,norm-match
+Amphophalus,47335,Elephant Yam(Suran)/Amorphophallus,6,Vegetables,vegetable,manual
+Indian Beans (Seam),46997,Indian Beans(Seam),6,Vegetables,vegetable,norm-match
+White Peas,46232,White Peas,2,Pulses,pulse,norm-match
+Tinda,45908,Tinda,6,Vegetables,vegetable,norm-match
+Green Gram Dal (Moong Dal),45558,Green Gram Dal(Moong Dal),2,Pulses,pulse,norm-match
+Chilly Capsicum,44556,Chilly Capsicum,6,Vegetables,vegetable,norm-match
+Field Pea,41760,Field Pea,6,Vegetables,vegetable,norm-match
+Peas cod,39661,Peas Wet,6,Vegetables,vegetable,manual
+Guar Seed (Cluster Beans Seed),37701,Guar Seed(Cluster Beans Seed),2,Pulses,pulse,norm-match
+Methi Seeds,37651,Methi Seeds,7,Spices,spice,norm-match
+Mashrooms,35643,Mushroom,6,Vegetables,vegetable,manual
+Copra,35418,Copra,3,Oil Seeds,oilseed,norm-match
+Jack Fruit,34408,Jack Fruit(Ripe),5,Fruits,fruit,manual
+Kabuli Chana (Chickpeas-White),34300,Kabuli Chana(Chickpeas-White),2,Pulses,pulse,norm-match
+Turmeric,32547,Turmeric,7,Spices,spice,norm-match
+Papaya (Raw),31675,Papaya(Raw),6,Vegetables,vegetable,norm-match
+Dry Chillies,30176,Dry Chillies,7,Spices,spice,norm-match
+Black pepper,29759,Black pepper,7,Spices,spice,norm-match
+Tamarind Fruit,28970,Tamarind Fruit,12,Forest Products,other,norm-match
+Leafy Vegetable,28604,Leafy Vegetable,6,Vegetables,vegetable,norm-match
+Turnip,27383,Turnip,6,Vegetables,vegetable,norm-match
+Jute,26579,Jute,4,Fibre Crops,other,norm-match
+Linseed,24892,Linseed,3,Oil Seeds,oilseed,norm-match
+Ragi (Finger Millet),22985,Ragi(Finger Millet),1,Cereals,cereal,norm-match
+Squash (Chappal Kadoo),21817,Squash(Chappal Kadoo),6,Vegetables,vegetable,norm-match
+Kulthi (Horse Gram),20266,Kulthi(Horse Gram),2,Pulses,pulse,norm-match
+Pear (Marasebu),20076,Pear(Marasebu),5,Fruits,fruit,norm-match
+Round gourd,19039,Round gourd,6,Vegetables,vegetable,norm-match
+Coconut Seed,18923,Coconut Seed,3,Oil Seeds,oilseed,norm-match
+Coconut Oil,18569,Coconut Oil,15,Oils and Fats,other,norm-match
+Chili Red,18419,Chili Red,7,Spices,spice,norm-match
+Lak (Teora),17663,Lak(Teora),2,Pulses,pulse,norm-match
+Sunflower,17657,Sunflower/Sunflower Seed,3,Oil Seeds,oilseed,manual
+Marigold (Calcutta),17477,Marigold(Calcutta),14,Flowers,flower,norm-match
+Betal Leaves,17394,Betal Leaves,11,Drug and Narcotics,other,norm-match
+Soanf,17317,Soanf,7,Spices,spice,norm-match
+Cowpea (Lobia/Karamani),16959,Cowpea(Lobia/Karamani),2,Pulses,pulse,norm-match
+Sugar,16939,Sugar,10,Others,other,norm-match
+Isabgul (Psyllium),16627,Isabgul(Psyllium),11,Drug and Narcotics,other,norm-match
+Rose (Local),15661,Rose(Local),14,Flowers,flower,norm-match
+Paddy (Common),15263,Paddy(Common),1,Cereals,cereal,norm-match
+Wood,15192,Wood,12,Forest Products,other,norm-match
+Plum,14775,Plum,5,Fruits,fruit,norm-match
+Rubber,14053,Rubber,10,Others,other,norm-match
+Long Melon (Kakri),13821,Long Melon(Kakri),6,Vegetables,vegetable,norm-match
+Taramira,13350,Taramira,3,Oil Seeds,oilseed,norm-match
+Mahua,13274,Mahua,11,Drug and Narcotics,other,norm-match
+Ground Nut Seed,12841,Ground Nut Seed,3,Oil Seeds,oilseed,norm-match
+Jasmine,11850,Jasmine,14,Flowers,flower,norm-match
+Moath Dal,11103,Moath Dal,2,Pulses,pulse,norm-match
+Kodo Millet (Varagu),10648,Kodo Millet(Varagu),1,Cereals,cereal,norm-match
+Custard Apple (Sharifa),10630,Custard Apple(Sharifa),5,Fruits,fruit,norm-match
+Ajwan,10538,Ajwan,7,Spices,spice,norm-match
+Rajgir,9669,Rajgir,10,Others,other,norm-match
+Seemebadnekai,9486,Seemebadnekai,6,Vegetables,vegetable,norm-match
+Safflower,9135,Safflower,3,Oil Seeds,oilseed,norm-match
+Ber (Zizyphus/Borehannu),8621,Ber(Zizyphus/Borehannu),5,Fruits,fruit,norm-match
+Cock,8067,Cock,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Elephant Yam (Suran)/Amorphophallus,7873,Elephant Yam(Suran)/Amorphophallus,6,Vegetables,vegetable,norm-match
+Alasande Gram,7779,Alasande Gram,2,Pulses,pulse,norm-match
+Cashewnuts,7751,Cashewnuts,8,Dry Fruits,other,norm-match
+Litchi,7656,Litchi,5,Fruits,fruit,norm-match
+Seetapal,7282,Seetapal,5,Fruits,fruit,norm-match
+Pepper ungarbled,6954,Pepper ungarbled,7,Spices,spice,norm-match
+Pegeon Pea (Arhar Fali),6917,Pegeon Pea(Arhar Fali),6,Vegetables,vegetable,norm-match
+Suva (Dill Seed),6846,Suva(Dill Seed),3,Oil Seeds,oilseed,norm-match
+Kartali (Kantola),6531,Spiny Gourd / Kartali(Kantola),6,Vegetables,vegetable,manual
+Suvarna Gadde,6502,Suvarna Gadde,6,Vegetables,vegetable,norm-match
+Tamarind Seed,6476,Tamarind Seed,12,Forest Products,other,norm-match
+Tube Rose (Loose),6103,Tube Rose(Loose),14,Flowers,flower,norm-match
+Peach,6011,Peach,5,Fruits,fruit,norm-match
+T.V. Cumbu,5974,T.V. Cumbu,1,Cereals,cereal,norm-match
+Surat Beans (Papadi),5781,Surat Beans(Papadi),6,Vegetables,vegetable,norm-match
+Kakada,5656,Kakada,14,Flowers,flower,norm-match
+Mataki,5635,Mataki,2,Pulses,pulse,norm-match
+Jamun (Narale Hannu),5431,Jamun(Narale Hannu),5,Fruits,fruit,norm-match
+Coffee,5395,Coffee,9,Beverages,other,norm-match
+Chapparad Avare,5185,Chapparad Avare,6,Vegetables,vegetable,norm-match
+Duster Beans,5113,Duster Beans,6,Vegetables,vegetable,norm-match
+buttery,5083,buttery,2,Pulses,pulse,norm-match
+Foxtail Millet (Navane),4937,Foxtail Millet(Navane),1,Cereals,cereal,norm-match
+Firewood,4897,Firewood,12,Forest Products,other,norm-match
+Ghee,4638,Ghee,15,Oils and Fats,other,norm-match
+Groundnut pods (raw),4630,Groundnut pods(raw),6,Vegetables,vegetable,norm-match
+Season Leaves,4445,Season Leaves,6,Vegetables,vegetable,norm-match
+Bunch Beans,4438,Bunch Beans,10,Others,other,norm-match
+White Pumpkin,4434,White Pumpkin,6,Vegetables,vegetable,norm-match
+Alsandikai,4417,Alsandikai,6,Vegetables,vegetable,norm-match
+Mahua Seed (Hippe seed),4396,Mahua Seed(Hippe seed),12,Forest Products,other,norm-match
+Rose (Loose)),4275,Rose(Loose)),14,Flowers,flower,norm-match
+Hen,4200,Hen,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Gram Raw (Chholia),4165,Gram Raw(Chholia),6,Vegetables,vegetable,norm-match
+Goat,4146,Goat,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Turmeric (raw),4089,Turmeric(raw),6,Vegetables,vegetable,norm-match
+Marigold (loose),3975,Marigold(loose),14,Flowers,flower,norm-match
+Groundnut (Split),3733,Groundnut(Split),3,Oil Seeds,oilseed,norm-match
+Tube Flower,3350,Tube Flower,14,Flowers,flower,norm-match
+Indian Colza (Sarson),3304,Indian Colza(Sarson),6,Vegetables,vegetable,norm-match
+Cow,3111,Cow,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Pepper garbled,3052,Pepper garbled,7,Spices,spice,norm-match
+Cherry,3022,Cherry,5,Fruits,fruit,norm-match
+Millets,2898,Millets,10,Others,other,norm-match
+Cardamoms,2896,Cardamom,7,Spices,spice,manual
+Nutmeg,2890,Nutmeg,7,Spices,spice,norm-match
+Ox,2779,Ox,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Lilly,2751,Lilly,14,Flowers,flower,norm-match
+Dhaincha,2644,Dhaincha,10,Others,other,norm-match
+Jarbara,2616,Jarbara,14,Flowers,flower,norm-match
+Carnation,2567,Carnation,14,Flowers,flower,norm-match
+Gladiolus Cut Flower,2372,Gladiolus Cut Flower,14,Flowers,flower,norm-match
+Tobacco,2325,Tobacco,11,Drug and Narcotics,other,norm-match
+Egg,2264,Egg,13,"Live Stock,Poultry,Fisheries",other,norm-match
+She Buffalo,2198,She Buffalo,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Apricot (Jardalu/Khumani),2178,Apricot(Jardalu/Khumani),5,Fruits,fruit,norm-match
+Persimon (Japani Fal),2148,Persimon(Japani Fal),5,Fruits,fruit,norm-match
+Fig (Anjura/Anjeer),1947,Fig(Anjura/Anjeer),10,Others,other,norm-match
+Yam,1894,Yam,10,Others,other,norm-match
+Dry Fodder,1865,Dry Fodder,10,Others,other,norm-match
+Neem Seed,1850,Neem Seed,12,Forest Products,other,norm-match
+Avare Dal,1834,Avare Dal,2,Pulses,pulse,norm-match
+Green Fodder,1725,Green Fodder,10,Others,other,norm-match
+Same/Savi,1674,Same/Savi,1,Cereals,cereal,norm-match
+Chrysanthemum (Loose),1614,Chrysanthemum(Loose),14,Flowers,flower,norm-match
+Cloves,1568,Cloves,7,Spices,spice,norm-match
+Hybrid Cumbu,1555,Hybrid Cumbu,1,Cereals,cereal,norm-match
+Thogrikai,1543,Thogrikai,6,Vegetables,vegetable,norm-match
+Sheep,1501,Sheep,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Lotus,1364,Lotus,14,Flowers,flower,norm-match
+Thinai (Italian Millet),1312,Thinai(Italian Millet),2,Pulses,pulse,norm-match
+Tube Rose (Single),1301,Tube Rose(Single),14,Flowers,flower,norm-match
+Astera,1287,Astera,14,Flowers,flower,norm-match
+Niger Seed (Ramtil),1258,Niger Seed(Ramtil),3,Oil Seeds,oilseed,norm-match
+Jaffri,1249,Jaffri,14,Flowers,flower,norm-match
+Sabu Dan,1247,Sabu Dan,10,Others,other,norm-match
+Tube Rose (Double),1236,Tube Rose(Double),14,Flowers,flower,norm-match
+Orchid,1227,Orchid,14,Flowers,flower,norm-match
+Broomstick (Flower Broom),1215,Broomstick(Flower Broom),12,Forest Products,other,norm-match
+Dry Grapes,1208,Dry Grapes,8,Dry Fruits,other,norm-match
+Kankambra,1168,Kankambra,14,Flowers,flower,norm-match
+Chennangi Dal,1164,Chennangi Dal,2,Pulses,pulse,norm-match
+Bay leaf (Tejpatta),1110,Bay leaf(Tejpatta),12,Forest Products,other,norm-match
+Calf,1102,Calf,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Raibel,1099,Raibel,14,Flowers,flower,norm-match
+Kutki,1091,kutki,11,Drug and Narcotics,other,norm-match
+Gingelly Oil,1050,Gingelly Oil,15,Oils and Fats,other,norm-match
+Anthorium,1049,Anthorium,14,Flowers,flower,norm-match
+Mahedi,1025,Mahedi,10,Others,other,norm-match
+Lotus Sticks,1016,Lotus Sticks,6,Vegetables,vegetable,norm-match
+Bull,1014,Bull,13,"Live Stock,Poultry,Fisheries",other,norm-match
+He Buffalo,1014,He Buffalo,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Rat Tail Radish (Mogari),976,Rat Tail Radish(Mogari),6,Vegetables,vegetable,norm-match
+Paddy (Basmati),956,Paddy(Basmati),1,Cereals,cereal,norm-match
+gulli,912,gulli,12,Forest Products,other,norm-match
+Cocoa,908,Cocoa,9,Beverages,other,norm-match
+Red gram/Arhar/Tur (whole),902,Red gram/Arhar/Tur(whole),2,Pulses,pulse,norm-match
+Toria,873,Toria,3,Oil Seeds,oilseed,norm-match
+Pigs,831,Pigs,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Galgal (Lemon),823,Galgal(Lemon),6,Vegetables,vegetable,norm-match
+poppy seeds,811,poppy seeds,7,Spices,spice,norm-match
+Almond (Badam),810,Almond(Badam),8,Dry Fruits,other,norm-match
+BOP,798,BOP,14,Flowers,flower,norm-match
+Cotton Seed,794,Cotton Seed,3,Oil Seeds,oilseed,norm-match
+Patti Calcutta,792,Patti Calcutta,14,Flowers,flower,norm-match
+Sugarcane,785,Sugarcane,10,Others,other,norm-match
+Other green and fresh vegetables,760,Other green and fresh vegetables,6,Vegetables,vegetable,norm-match
+Chrysanthemum,743,Chrysanthemum,14,Flowers,flower,norm-match
+Cinamon (Dalchini),721,Cinamon(Dalchini),7,Spices,spice,norm-match
+Broken Rice,718,Broken Rice,1,Cereals,cereal,norm-match
+nigella seeds,708,nigella seeds,11,Drug and Narcotics,other,norm-match
+Marget,684,Marget,14,Flowers,flower,norm-match
+Red Gram,684,Red gram/Arhar/Tur(whole),2,Pulses,pulse,manual
+Amranthas Red,612,Amranthas Red,6,Vegetables,vegetable,norm-match
+Wheat Atta,572,Wheat Atta,10,Others,other,norm-match
+Pea Pod/Pea Cod/हरी मटर,559,Pea Pod/Pea Cod/हरी मटर,6,Vegetables,vegetable,norm-match
+Asalia,542,Asalia,11,Drug and Narcotics,other,norm-match
+Butter,492,Butter,15,Oils and Fats,other,norm-match
+Soapnut (Antawala/Retha),489,Soapnut(Antawala/Retha),12,Forest Products,other,norm-match
+Balekai,480,Balekai,6,Vegetables,vegetable,norm-match
+Ladies Finger,465,Ladies Finger,6,Vegetables,vegetable,norm-match
+Ashwagandha,453,Ashwagandha,11,Drug and Narcotics,other,norm-match
+Sajje,413,Sajje,1,Cereals,cereal,norm-match
+Honge seed,394,Honge seed,3,Oil Seeds,oilseed,norm-match
+Jack Fruit (Ripe),390,Jack Fruit(Ripe),5,Fruits,fruit,norm-match
+Myrobolan (Harad),376,Myrobolan(Harad),11,Drug and Narcotics,other,norm-match
+Karamani,373,Karamani,2,Pulses,pulse,norm-match
+Walnut,343,Walnut,8,Dry Fruits,other,norm-match
+Hippe Seed,337,Hippe Seed,12,Forest Products,other,norm-match
+Dalda,324,Dalda,15,Oils and Fats,other,norm-match
+Lint,323,Lint,4,Fibre Crops,other,norm-match
+Duck,313,Duck,13,"Live Stock,Poultry,Fisheries",other,norm-match
+basil,301,basil,11,Drug and Narcotics,other,norm-match
+Sunhemp,285,Sanai/Sunhemp,4,Fibre Crops,other,manual
+Maida Atta,266,Maida Atta,10,Others,other,norm-match
+Paddy (Fine/Superfine/Grade A),245,Paddy(Fine/Superfine/Grade A),1,Cereals,cereal,norm-match
+White Muesli,243,White Muesli,11,Drug and Narcotics,other,norm-match
+Other Pulses,234,Other Pulses,2,Pulses,pulse,norm-match
+Soji,234,Soji,1,Cereals,cereal,norm-match
+Sweet Corn,223,Sweet Corn,1,Cereals,cereal,norm-match
+Jaggery,222,Gur(Jaggery),10,Others,other,manual
+Bamboo,220,Bamboo,12,Forest Products,other,norm-match
+Lukad,214,Lukad,5,Fruits,fruit,norm-match
+mango powder,214,mango powder,7,Spices,spice,norm-match
+Gurellu,179,Gurellu,3,Oil Seeds,oilseed,norm-match
+Asparagus,169,Asparagus,11,Drug and Narcotics,other,norm-match
+She Goat,163,She Goat,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Resinwood,159,Resinwood,12,Forest Products,other,norm-match
+Ambada Seed,152,Ambada Seed,12,Forest Products,other,norm-match
+Mushroom,152,Mushroom,6,Vegetables,vegetable,norm-match
+Antawala,147,Antawala,12,Forest Products,other,norm-match
+Mace,138,Mace,7,Spices,spice,norm-match
+Delha,132,Delha,14,Flowers,flower,norm-match
+Raya,132,Raya,10,Others,other,norm-match
+Wool,132,Wool,10,Others,other,norm-match
+Bullar,130,Bullar,2,Pulses,pulse,norm-match
+dried mango,126,dried mango,7,Spices,spice,norm-match
+Khoya,124,Khoya,10,Others,other,norm-match
+Gramflour,121,Gramflour,10,Others,other,norm-match
+Absinthe,120,Absinthe,12,Forest Products,other,norm-match
+Pupadia,120,Pupadia,11,Drug and Narcotics,other,norm-match
+Beaten Rice,113,Beaten Rice,1,Cereals,cereal,norm-match
+Javi,108,Javi,10,Others,other,norm-match
+Saffron,103,Saffron,7,Spices,spice,norm-match
+Ram,100,Ram,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Bran,99,Bran,10,Others,other,norm-match
+Chakotha,94,Chakotha,5,Fruits,fruit,norm-match
+Giloy,93,Giloy,12,Forest Products,other,norm-match
+Marasebu,88,Marasebu,5,Fruits,fruit,norm-match
+Coca,87,Coca,7,Spices,spice,norm-match
+Sunflower/Sunflower Seed,86,Sunflower/Sunflower Seed,3,Oil Seeds,oilseed,norm-match
+Ambady/Mesta,79,Ambady/Mesta/Patson,4,Fibre Crops,other,manual
+Borehannu,75,Borehannu,5,Fruits,fruit,norm-match
+Red gram split/Arhar dal/Tur dal,71,Red gram split/Arhar dal/Tur dal,2,Pulses,pulse,norm-match
+karanja seeds,66,karanja seeds,11,Drug and Narcotics,other,norm-match
+Baby Corn,61,Baby Corn,6,Vegetables,vegetable,norm-match
+Calendula,57,Calendula,14,Flowers,flower,norm-match
+Daila (Chandni),57,Daila(Chandni),14,Flowers,flower,norm-match
+Rice (Fine/Superfine/Grade A),56,Rice(Fine/Superfine/Grade A),1,Cereals,cereal,norm-match
+Big Gram,54,Big Gram,2,Pulses,pulse,norm-match
+Suram,43,Suram,10,Others,other,norm-match
+nigella,38,nigella,7,Spices,spice,norm-match
+Cardamom,29,Cardamom,7,Spices,spice,norm-match
+Chennangi (Whole),28,Chennangi(Whole),2,Pulses,pulse,norm-match
+Tulip,25,Tulip,14,Flowers,flower,norm-match
+Muleti,24,Muleti,11,Drug and Narcotics,other,norm-match
+Muesli,21,Muesli,11,Drug and Narcotics,other,norm-match
+dhawai flowers,20,dhawai flowers,11,Drug and Narcotics,other,norm-match
+Ambady/Mesta/Patson,16,Ambady/Mesta/Patson,4,Fibre Crops,other,norm-match
+Kalmegh,13,Kalmegh,12,Forest Products,other,norm-match
+Spiny Gourd / Kartali(Kantola),13,Spiny Gourd / Kartali(Kantola),6,Vegetables,vegetable,manual
+Field Bean (Anumulu),12,Field Bean(Anumulu),6,Vegetables,vegetable,norm-match
+Palash flowers,12,Palash flowers,11,Drug and Narcotics,other,norm-match
+Wild Cucumber,12,Wild Cucumber,6,Vegetables,vegetable,norm-match
+Betelnuts,10,Betelnuts,7,Spices,spice,norm-match
+Sunflower Seed,10,Sunflower/Sunflower Seed,3,Oil Seeds,oilseed,manual
+Brahmi,9,Brahmi,12,Forest Products,other,norm-match
+Kacholam,9,Kacholam,7,Spices,spice,norm-match
+Pundi Seed,9,Pundi Seed,12,Forest Products,other,norm-match
+stevia,9,stevia,11,Drug and Narcotics,other,norm-match
+Sanai/Sunhemp,8,Sanai/Sunhemp,4,Fibre Crops,other,norm-match
+Gudmar,7,Gudmar,12,Forest Products,other,norm-match
+Bael,6,Bael,5,Fruits,fruit,norm-match
+Maragensu,6,Maragensu,10,Others,other,norm-match
+Mentha Oil,6,Mentha Oil,11,Drug and Narcotics,other,norm-match
+Ground Nut Oil,5,Ground Nut Oil,15,Oils and Fats,other,norm-match
+Prawn,5,Prawn,13,"Live Stock,Poultry,Fisheries",other,norm-match
+Rab/Liquid Jaggery/Molasses,5,Rab/Liquid Jaggery/Molasses,10,Others,other,norm-match
+stone pulverizer,5,stone pulverizer,11,Drug and Narcotics,other,norm-match
+Bhui Amlaya,4,Bhui Amlaya,12,Forest Products,other,norm-match
+Harrah,4,Harrah,12,Forest Products,other,norm-match
+liquor turmeric,4,liquor turmeric,11,Drug and Narcotics,other,norm-match
+Torchwood,4,Torchwood,12,Forest Products,other,norm-match
+Binoula,3,Binoula,6,Vegetables,vegetable,norm-match
+Chhappan Kaddu,3,Chhappan Kaddu,6,Vegetables,vegetable,norm-match
+Kiwi Fruit,3,Kiwi Fruit,5,Fruits,fruit,norm-match
+Ratanjot,3,Ratanjot,12,Forest Products,other,norm-match
+sanay,3,sanay,11,Drug and Narcotics,other,norm-match
+spikenard,3,spikenard,12,Forest Products,other,norm-match
+vadang,3,vadang,11,Drug and Narcotics,other,norm-match
+Cane,2,Cane,12,Forest Products,other,norm-match
+Coconut Coir,2,Coconut Coir,10,Others,other,norm-match
+Rayee,2,Rayee,7,Spices,spice,norm-match
+Siddota,2,Siddota,5,Fruits,fruit,norm-match
+Skin And Hide,2,Skin And Hide,10,Others,other,norm-match
+Sompu,2,Sompu,10,Others,other,norm-match
+Taro (Arvi) Leaves,2,Taro (Arvi) Leaves,6,Vegetables,vegetable,norm-match
+Taro (Arvi) Stem,2,Taro (Arvi) Stem,6,Vegetables,vegetable,norm-match
+Water chestnut,2,Water chestnut,8,Dry Fruits,other,norm-match
+Avocado,1,Avocado,5,Fruits,fruit,norm-match
+Chiaseeds,1,Chiaseeds,16,Medicinal and Aromatic Plants,other,norm-match
+Chicory(Chikori/Kasni),1,Chicory(Chikori/Kasni),9,Beverages,other,norm-match
+Haralekai,1,Haralekai,10,Others,other,norm-match
+Honey,1,Honey,10,Others,other,norm-match
+Khandsari (Desi Khand),1,Khandsari(Desi Khand),10,Others,other,norm-match
+Quinoa,1,Quinoa,1,Cereals,cereal,norm-match
+Ridge Gourd(Permal/Hybrid Gourd),1,Ridge Gourd(Permal/Hybrid Gourd),6,Vegetables,vegetable,norm-match
+Sem,1,Sem,6,Vegetables,vegetable,norm-match
+Strawberry,1,Strawberry,5,Fruits,fruit,norm-match
+Sweet Saag,1,Sweet Saag,6,Vegetables,vegetable,norm-match
+Tea,1,Tea,9,Beverages,other,norm-match

@@ -2,7 +2,7 @@
 
 Two responsibilities:
 
-1. `data_health` — coverage checks on mandi_prices: how far behind the feed
+1. `data_health` — coverage checks on market_intel.mandi_prices: how far behind the feed
    is, the largest gap between arrival dates, and mandi names that differ
    only by spelling/punctuation (which split one mandi's series in two).
 2. `alert` / `check_and_alert` — record failures and unhealthy coverage in
@@ -12,20 +12,40 @@ Two responsibilities:
 import datetime as dt
 import json
 import logging
+import os
 
 import psycopg
 
 log = logging.getLogger(__name__)
 
 
+ALERT_DEDUPE_HOURS = int(os.environ.get("FPI_ALERT_DEDUPE_HOURS", "12"))
+
+
 def alert(conn: psycopg.Connection, job: str, message: str,
-          severity: str = "error", context: dict | None = None) -> None:
+          severity: str = "error", context: dict | None = None,
+          dedupe_hours: int | None = None) -> bool:
+    """Record an alert, suppressing an identical one inside the window.
+
+    A 15-minute healthcheck re-runs the same checks all day; without damping,
+    one hole in the feed wrote the same warning on every pass and buried the
+    real alerts. Suppression is on (job, severity, message) — a different
+    message always records. `dedupe_hours=0` disables suppression.
+    Returns True when a row was written.
+    """
+    window = ALERT_DEDUPE_HOURS if dedupe_hours is None else dedupe_hours
     with conn.cursor() as cur:
         cur.execute(
             """INSERT INTO job_alerts (job, severity, message, context)
-               VALUES (%s, %s, %s, %s)""",
-            (job, severity, message, json.dumps(context or {})),
+               SELECT %s, %s, %s, %s
+                WHERE %s::int <= 0 OR NOT EXISTS (
+                      SELECT 1 FROM job_alerts
+                       WHERE job = %s AND severity = %s AND message = %s
+                         AND created_at > now() - make_interval(hours => %s::int))""",
+            (job, severity, message, json.dumps(context or {}),
+             window, job, severity, message, window),
         )
+        return cur.rowcount > 0
 
 
 def data_health(conn: psycopg.Connection, stale_days: int = 2,
@@ -42,17 +62,17 @@ def data_health(conn: psycopg.Connection, stale_days: int = 2,
         if scoped:
             cur.execute(
                 """SELECT max(arrival_date), min(arrival_date), count(*),
-                          count(DISTINCT (commodity, mandi))
-                   FROM mandi_prices
-                   WHERE commodity = %s AND mandi = %s
+                          count(DISTINCT (commodity_name, market_name))
+                   FROM market_intel.mandi_prices
+                   WHERE commodity_name = %s AND market_name = %s
                      AND modal_price IS NOT NULL""",
                 (commodity, mandi),
             )
         else:
             cur.execute(
                 """SELECT max(arrival_date), min(arrival_date), count(*),
-                          count(DISTINCT (commodity, mandi))
-                   FROM mandi_prices WHERE modal_price IS NOT NULL"""
+                          count(DISTINCT (commodity_name, market_name))
+                   FROM market_intel.mandi_prices WHERE modal_price IS NOT NULL"""
             )
         latest, earliest, rows, pairs = cur.fetchone()
         # Largest gap between consecutive arrival dates anywhere in the feed
@@ -63,8 +83,9 @@ def data_health(conn: psycopg.Connection, stale_days: int = 2,
                 """SELECT max(gap) FROM (
                        SELECT arrival_date
                             - lag(arrival_date) OVER (ORDER BY arrival_date) AS gap
-                       FROM (SELECT DISTINCT arrival_date FROM mandi_prices
-                             WHERE commodity = %s AND mandi = %s) d
+                       FROM (SELECT DISTINCT arrival_date
+                             FROM market_intel.mandi_prices
+                             WHERE commodity_name = %s AND market_name = %s) d
                    ) g""",
                 (commodity, mandi),
             )
@@ -73,7 +94,8 @@ def data_health(conn: psycopg.Connection, stale_days: int = 2,
                 """SELECT max(gap) FROM (
                        SELECT arrival_date
                             - lag(arrival_date) OVER (ORDER BY arrival_date) AS gap
-                       FROM (SELECT DISTINCT arrival_date FROM mandi_prices
+                       FROM (SELECT DISTINCT arrival_date
+                             FROM market_intel.mandi_prices
                              WHERE arrival_date >= current_date - interval '180 days') d
                    ) g"""
             )
@@ -81,10 +103,10 @@ def data_health(conn: psycopg.Connection, stale_days: int = 2,
         # Mandi names that differ only by spacing/punctuation/case: the same
         # market entered two ways, which splits its series in two.
         cur.execute(
-            """SELECT lower(regexp_replace(mandi, '[^a-zA-Z0-9]', '', 'g')) AS norm,
-                      array_agg(DISTINCT mandi)
-               FROM mandi_prices
-               GROUP BY 1 HAVING count(DISTINCT mandi) > 1
+            """SELECT lower(regexp_replace(market_name, '[^a-zA-Z0-9]', '', 'g')) AS norm,
+                      array_agg(DISTINCT market_name)
+               FROM market_intel.commodity_mandi_data_quality
+               GROUP BY 1 HAVING count(DISTINCT market_name) > 1
                ORDER BY 1 LIMIT 50"""
         )
         dupes = [{"normalized": norm, "spellings": spellings}
@@ -123,3 +145,54 @@ def check_and_alert(conn: psycopg.Connection, stale_days: int = 2,
               severity="warning", context=health)
         log.warning("data health: %s", "; ".join(problems))
     return {**health, "problems": problems}
+
+
+def field_population(conn: psycopg.Connection) -> dict:
+    """OKR-2: how many scored rows carry percent error, bias, direction, bucket.
+
+    `all_four` counts rows where every field is present — not the smallest of
+    the four counts, which would overstate the share whenever two fields are
+    missing on different rows.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT count(*) AS scored_rows,
+                      count(*) FILTER (WHERE pct_error IS NOT NULL)
+                          AS with_pct_error,
+                      count(*) FILTER (WHERE bias_pct IS NOT NULL)
+                          AS with_bias,
+                      count(*) FILTER (WHERE direction_correct IS NOT NULL)
+                          AS with_direction,
+                      count(*) FILTER (WHERE horizon_bucket IS NOT NULL)
+                          AS with_bucket,
+                      count(*) FILTER (
+                          WHERE pct_error IS NOT NULL AND bias_pct IS NOT NULL
+                            AND direction_correct IS NOT NULL
+                            AND horizon_bucket IS NOT NULL) AS all_four
+                 FROM public.forecast_evaluations""")
+        row = cur.fetchone()
+    scored, pct, bias, direction, bucket, all_four = row
+    return {
+        "scored_rows": scored,
+        "with_pct_error": pct,
+        "with_bias": bias,
+        "with_direction": direction,
+        "with_bucket": bucket,
+        "all_four": all_four,
+        "all_four_share": (all_four / scored) if scored else None,
+    }
+
+
+def record_field_population(conn: psycopg.Connection) -> dict:
+    """Log this run's four-field population and return the counts."""
+    p = field_population(conn)
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO market_intel.evaluation_quality_log
+                   (scored_rows, with_pct_error, with_bias, with_direction,
+                    with_bucket, all_four, all_four_share)
+               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+            (p["scored_rows"], p["with_pct_error"], p["with_bias"],
+             p["with_direction"], p["with_bucket"], p["all_four"],
+             p["all_four_share"] or 0))
+    return p

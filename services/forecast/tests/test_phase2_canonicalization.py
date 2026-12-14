@@ -19,10 +19,15 @@ The write tests insert rows inside a transaction that is rolled back.
 """
 import datetime as dt
 import unittest
+from unittest import mock
 
 import psycopg
 
 from app.config import DATABASE_URL
+
+import pytest
+
+pytestmark = pytest.mark.live  # reads the real dev Postgres on DATABASE_URL
 from app.phase2.gaps import classify
 
 # Every read below finishes in seconds against the 28M-row store, so a hung
@@ -151,12 +156,15 @@ class Phase2DatabaseTests(unittest.TestCase):
     # reported by the link ledger, never dropped and never force-matched. A new
     # state in this gap is a missing-geodata finding, not a canonicalization
     # bug, so the test fails until this allowance is widened deliberately.
+    # Mizoram added 2026-12-14: 66 store rows for one mandi, 0 mandi_geo rows;
+    # scripts/geocode.py (OSM district geometry) is what would fill it.
     STATES_WITHOUT_GEO = (
         "Andaman and Nicobar",
         "Arunachal Pradesh",
         "Chhattisgarh",
         "Delhi",
         "Jammu and Kashmir",
+        "Mizoram",
     )
 
     def test_state_spellings_resolve_and_join_mandi_geo(self):
@@ -295,11 +303,17 @@ class Phase2DatabaseTests(unittest.TestCase):
 
     # -- gap ledger --------------------------------------------------------
 
-    def test_named_windows_are_curated_upstream_gaps(self):
+    def test_named_windows_are_recoverable_not_upstream_gaps(self):
+        # The two curated windows were recorded as upstream gaps because the
+        # 2026 archive stops 2026-04-21 (2025-11 predates the archive's thin
+        # season). Live probes on 2026-12-14 disproved both: the history
+        # resource holds 17,112 rows for 2025-11-17 and 17,997 for 2026-08-08.
+        # A day the API still serves is recoverable backlog, never evidence of
+        # upstream loss, so no data.gov.in-sourced row may stay in the ledger.
         windows = self.rows(
-            "SELECT gap_start, gap_end FROM market_intel.known_upstream_gaps")
-        self.assertIn((dt.date(2025, 11, 7), dt.date(2025, 11, 28)), windows)
-        self.assertIn((dt.date(2026, 4, 22), dt.date(2026, 11, 25)), windows)
+            "SELECT gap_start, gap_end FROM market_intel.known_upstream_gaps"
+            " WHERE source LIKE 'data.gov.in%'")
+        self.assertEqual(windows, [])
 
     def test_november_2025_days_are_upstream(self):
         classes = self.rows(
@@ -308,6 +322,11 @@ class Phase2DatabaseTests(unittest.TestCase):
         self.assertEqual(classes, [("upstream_gap",)])
 
     def test_ingest_days_carry_no_request_evidence_and_no_rows(self):
+        # The live span is fully request-covered (every day sits inside a
+        # daily run or a backfill state), so the view legitimately has no
+        # ingest_gap day right now. The rule that must hold: any ingest_gap day
+        # carries no request evidence and no observed rows, and the classifier
+        # produces that class when a day has no evidence at all.
         ingest = self.rows(
             """SELECT d.day, d.evidence,
                       (SELECT count(*) FROM market_intel.mandi_prices p
@@ -315,11 +334,13 @@ class Phase2DatabaseTests(unittest.TestCase):
                  FROM market_intel.v_gap_day_class d
                 WHERE d.gap_class = 'ingest_gap'
                 ORDER BY d.day""")
-        self.assertTrue(ingest, "the classifier must be able to say ingest_gap")
         for day, evidence, observed_rows in ingest:
             self.assertEqual(evidence, "no_request_evidence", day)
             self.assertEqual(observed_rows, 0,
                              f"{day} has rows, so the feed was live")
+        day = dt.date(2026, 1, 1)
+        self.assertEqual([(r[0], r[1], r[2], r[3]) for r in classify(day, day, {})],
+                         [(day, day, "ingest_gap", 0)])
 
     def test_ledger_agrees_with_the_day_class_view(self):
         mismatched = self.scalar(
@@ -335,16 +356,398 @@ class Phase2DatabaseTests(unittest.TestCase):
             0)
 
     def test_ledger_holds_both_classes(self):
+        # Live data currently produces upstream_gap only, because every day in
+        # the span was requested by some run; ingest_gap appears exactly when a
+        # day has no evidence. Prove the classifier splits one mixed range into
+        # both classes, and that the ledger never holds any other class.
+        run = dt.date(2026, 1, 1)
+        self.assertEqual(
+            [r[2] for r in classify(run, run, {})], ["ingest_gap"])
+        mixed = classify(run, run + dt.timedelta(days=2), {
+            run: ("upstream_gap", "known_upstream:test"),
+            run + dt.timedelta(days=2): ("upstream_gap", "feed_covered:test"),
+        })
+        self.assertEqual([r[2] for r in mixed],
+                         ["upstream_gap", "ingest_gap", "upstream_gap"])
         counts = dict(self.rows(
             "SELECT gap_class, count(*) FROM market_intel.calendar_gaps GROUP BY 1"))
-        self.assertGreater(counts.get("upstream_gap", 0), 0)
-        self.assertGreater(counts.get("ingest_gap", 0), 0)
+        self.assertLessEqual(set(counts), {"upstream_gap", "ingest_gap"})
+
+    # -- ledger recording is probe-verified --------------------------------
+
+    def _run(self, start, end):
+        return {"gap_start": start, "gap_end": end,
+                "days": (end - start).days + 1, "threshold_markets": 60}
+
+    def test_archive_absence_alone_never_records_a_gap(self):
+        # Regression: the 2026-04-22..2026-11-25 hole was recorded as a
+        # "verified upstream" gap because the 2026 archive stops 2026-04-21 —
+        # but the history resource serves 25,760 rows for 2026-04-22 (probed
+        # 2026-12-14). An archive that stops first is not evidence of upstream
+        # loss; only a live probe that finds no rows is.
+        from lab import coverage_audit
+
+        recorded = []
+
+        class FakeCur:
+            rowcount = 1
+
+            def execute(self, sql, params=None):
+                recorded.append(params)
+
+        with mock.patch.object(coverage_audit, "probe_day",
+                               return_value=25760):
+            written = coverage_audit.record_gaps(
+                FakeCur(), [self._run(dt.date(2026, 4, 22),
+                                      dt.date(2026, 11, 25))],
+                {}, None, "test-key")
+        self.assertEqual(written, 0)
+        self.assertEqual(recorded, [])
+
+    def test_probe_zero_records_upstream_and_error_stays_undecided(self):
+        from lab import coverage_audit
+
+        recorded = []
+
+        class FakeCur:
+            rowcount = 1
+
+            def execute(self, sql, params=None):
+                recorded.append(params)
+
+        # Probe proves the resource holds nothing: record, with the probe
+        # results in the evidence column.
+        with mock.patch.object(coverage_audit, "probe_day", return_value=0):
+            written = coverage_audit.record_gaps(
+                FakeCur(), [self._run(dt.date(2026, 2, 25),
+                                      dt.date(2026, 2, 25))],
+                {}, None, "test-key")
+        self.assertEqual(written, 1)
+        self.assertEqual(len(recorded), 1)
+        self.assertIn("verified upstream hole", recorded[0][2])
+        self.assertIn("total=0", recorded[0][3])
+
+        # Probe cannot decide (transport error): nothing is recorded.
+        recorded.clear()
+        with mock.patch.object(coverage_audit, "probe_day",
+                               side_effect=RuntimeError("probe failed")):
+            written = coverage_audit.record_gaps(
+                FakeCur(), [self._run(dt.date(2026, 2, 25),
+                                      dt.date(2026, 2, 25))],
+                {}, None, "test-key")
+        self.assertEqual(written, 0)
+        self.assertEqual(recorded, [])
+
+    def test_reverify_drops_rows_the_resource_disproves(self):
+        from lab import coverage_audit
+
+        deleted = []
+
+        class FakeCur:
+            rowcount = 1
+
+            def __init__(self, rows):
+                self._rows = rows
+                self._result = []
+
+            def execute(self, sql, params=None):
+                if sql.lstrip().upper().startswith("SELECT"):  # the SELECT
+                    self._result = self._rows
+                else:  # the DELETE
+                    deleted.append(params)
+
+            def fetchall(self):
+                return self._result
+
+        cur = FakeCur([(dt.date(2026, 4, 22), dt.date(2026, 11, 25)),
+                       (dt.date(2025, 11, 7), dt.date(2025, 11, 28))])
+        # First window is recoverable (probe finds rows), second is real.
+        with mock.patch.object(coverage_audit, "probe_day",
+                               side_effect=[25760, 0]):
+            report = coverage_audit.reverify_recorded(cur, None, "test-key")
+        self.assertEqual([(d[0], d[1]) for d in deleted],
+                         [(dt.date(2026, 4, 22), dt.date(2026, 11, 25))])
+        self.assertEqual(report,
+                         {"checked": 2, "reclassified": 1, "confirmed": 1})
 
     def test_gap_rows_are_internally_consistent(self):
         self.assertEqual(self.scalar(
             """SELECT count(*) FROM market_intel.calendar_gaps
                 WHERE gap_end < gap_start
                    OR gap_days <> (gap_end - gap_start) + 1"""), 0)
+
+
+class IdentityWritePathTests(unittest.TestCase):
+    """Story 1.2: the ingest write path keeps the identity contract.
+
+    The feed names a mandi by whatever spelling it used that day, so writing
+    those spellings straight into market_intel.mandi_prices fragments a series
+    that 019 collapsed to one row per business key. These tests pin the write
+    path's three jobs: resolve through market_alias, refuse and report the
+    spellings it cannot resolve, and record every refused landing row so no
+    price and no source file is lost.
+
+    Each test seeds its own market_master / market_alias rows and writes through
+    datagov.upsert_rows() inside a transaction that is rolled back, so the real
+    store is never touched.
+    """
+
+    DAY = dt.date(2019, 1, 2)          # far from any real trading day
+    STATE = "ZZTestState"
+    DISTRICT = "ZZTestdist"
+    COMMODITY = "ZZTestcom"
+    CANON = "ZZTestMandi Canonical"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.conn = psycopg.connect(DATABASE_URL, autocommit=True)
+        with cls.conn.cursor() as cur:
+            cur.execute("SET statement_timeout = '%s'" % STATEMENT_TIMEOUT_MS)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.conn.close()
+
+    def seed_identity(self, cur, raw_names, location_alias_only=()):
+        """One canonical market, aliased to each raw spelling the feed uses.
+
+        Production carries a spelling in two maps — market_intel.market_alias
+        (ids, the K2 identity layer) and public.location_alias (the map the
+        store's own trigger applies). Both are seeded, because the write path
+        accepts a spelling either map knows. ``location_alias_only`` names
+        spellings that only the second map knows: measured 2026-12-14, 457 of
+        3,084 recent spellings are in that position and must not be refused.
+        """
+        cur.execute(
+            """INSERT INTO market_intel.market_master
+                   (state_name, state_id, base_norm, market_name)
+               VALUES (%s, 0, %s, %s) RETURNING market_id""",
+            (self.STATE, "zztestmandi", self.CANON))
+        market_id = cur.fetchone()[0]
+        for raw in raw_names:
+            cur.execute(
+                """INSERT INTO market_intel.market_alias
+                       (state_name, raw_name, base_norm, market_id, match_rule, n_rows)
+                   VALUES (%s, %s, %s, %s, 'test_identity_write_path', 1)""",
+                (self.STATE, raw, "zztestmandi", market_id))
+        for raw in list(raw_names) + list(location_alias_only):
+            cur.execute(
+                """INSERT INTO public.location_alias
+                       (kind, state_name, state_norm, raw_name, canonical_name,
+                        norm_key, match_rule)
+                   VALUES ('market', %s, public.fpi_norm(%s), %s, %s,
+                           public.fpi_norm(%s), 'manual')""",
+                (self.STATE, self.STATE, raw, self.CANON, raw))
+        return market_id
+
+    def feed_row(self, mandi, modal=150):
+        """A record in the feed's own shape, normalized as the ingest does."""
+        from app.ingestion.datagov import normalize
+        return normalize({
+            "commodity": self.COMMODITY, "market": mandi, "state": self.STATE,
+            "district": self.DISTRICT, "variety": "Other", "grade": "FAQ",
+            "arrival_date": "02/01/2019",
+            "min_price": 100, "max_price": 200, "modal_price": modal,
+        })
+
+    def canonical_rows(self, cur):
+        cur.execute(
+            """SELECT id, market_name, district_name, modal_price, source_file
+                 FROM market_intel.mandi_prices
+                WHERE state_name = %s AND arrival_date = %s""",
+            (self.STATE, self.DAY))
+        return cur.fetchall()
+
+    def test_two_spellings_of_one_market_store_one_row(self):
+        from app.ingestion.datagov import upsert_rows
+        with self.conn.transaction(force_rollback=True):
+            with self.conn.cursor() as cur:
+                self.seed_identity(cur, ["ZZTestMandi", "ZZTestMandi APMC"])
+            upsert_rows(self.conn, [self.feed_row("ZZTestMandi"),
+                                    self.feed_row("ZZTestMandi APMC")])
+            with self.conn.cursor() as cur:
+                kept = self.canonical_rows(cur)
+                cur.execute(
+                    """SELECT market_name, reason, kept_id, modal_price, source_file
+                         FROM market_intel.ingest_dupe_log
+                        WHERE state_name = %s ORDER BY id""",
+                    (self.STATE,))
+                ledger = cur.fetchall()
+                cur.execute(
+                    "SELECT DISTINCT district FROM public.mandi_prices"
+                    " WHERE state = %s AND arrival_date = %s", (self.STATE, self.DAY))
+                landing_districts = [r[0] for r in cur.fetchall()]
+        self.assertEqual(len(kept), 1,
+                         "two spellings of one market must not store two rows")
+        kept_id, market_name, district, modal, source = kept[0]
+        self.assertEqual(market_name, self.CANON,
+                         "the stored name must be the one both maps resolve to")
+        self.assertEqual([district], landing_districts,
+                         "district stays the landing row's own")
+        self.assertEqual(source, "data.gov.in.2019-01-02")
+        self.assertEqual(len(ledger), 1,
+                         "the dropped spelling must be recorded, not vanished")
+        l_market, reason, l_kept, l_modal, l_source = ledger[0]
+        self.assertEqual(l_market, self.CANON)
+        self.assertEqual(reason, "identical", "same prices are 'identical'")
+        self.assertEqual(l_kept, kept_id, "kept_id must name the surviving row")
+        self.assertEqual(l_modal, modal)
+        self.assertEqual(l_source, "data.gov.in.2019-01-02",
+                         "the refused row's source file is kept")
+
+    def test_unresolved_spelling_is_refused_and_reported(self):
+        from app.ingestion.datagov import unresolved_spellings, upsert_rows
+        with self.conn.transaction(force_rollback=True):
+            with self.conn.cursor() as cur:
+                self.seed_identity(cur, ["ZZTestMandi"])
+            with self.assertLogs("app.ingestion.datagov", level="WARNING") as logs:
+                upsert_rows(self.conn, [self.feed_row("ZZTestMandi"),
+                                        self.feed_row("ZZTestGhost")])
+            with self.conn.cursor() as cur:
+                kept = self.canonical_rows(cur)
+                cur.execute(
+                    "SELECT count(*) FROM public.mandi_prices"
+                    " WHERE state = %s AND arrival_date = %s",
+                    (self.STATE, self.DAY))
+                landed = cur.fetchone()[0]
+                unresolved = unresolved_spellings(self.conn, self.DAY)
+        self.assertEqual(len(kept), 1,
+                         "an unaliased spelling must not reach the canonical store")
+        self.assertEqual(landed, 2, "both rows still land raw")
+        self.assertEqual(unresolved, [(self.STATE, "ZZTestGhost", 1)],
+                         "the refused spelling must be named in the report")
+        self.assertTrue(any("ZZTestGhost" in line for line in logs.output),
+                        f"no warning named the spelling: {logs.output}")
+
+    def test_spelling_only_the_store_trigger_knows_is_accepted(self):
+        # public.location_alias is the map the store's BEFORE INSERT trigger
+        # applies. On the 30 days to 2026-12-14, 82 of 3,084 spellings are known
+        # there and missing from market_intel.market_alias, and 284 the other way
+        # round. Refusing on either map alone would drop rows the store files
+        # correctly today, so the write path accepts a spelling either map knows.
+        from app.ingestion.datagov import upsert_rows
+        with self.conn.transaction(force_rollback=True):
+            with self.conn.cursor() as cur:
+                self.seed_identity(cur, [], location_alias_only=["ZZTestMandi"])
+            upsert_rows(self.conn, [self.feed_row("ZZTestMandi")])
+            with self.conn.cursor() as cur:
+                kept = self.canonical_rows(cur)
+                refused = self.unresolved_names()
+        self.assertEqual(len(kept), 1,
+                         "a spelling location_alias knows must reach the store")
+        self.assertEqual(kept[0][1], self.CANON)
+        self.assertEqual(refused, [], f"{refused} spellings wrongly refused")
+
+    def test_second_source_for_a_key_is_logged_against_the_survivor(self):
+        from app.ingestion.datagov import upsert_rows
+        with self.conn.transaction(force_rollback=True):
+            with self.conn.cursor() as cur:
+                self.seed_identity(cur, ["ZZTestMandi"])
+                cur.execute(
+                    """INSERT INTO market_intel.mandi_prices
+                           (state_name, district_name, market_name, commodity_name,
+                            variety, grade, arrival_date, min_price, max_price,
+                            modal_price, source_file)
+                       VALUES (%s, %s, %s, %s, 'Other', 'FAQ', %s, 100, 200, 999,
+                               'test_other_source')
+                       RETURNING id""",
+                    (self.STATE, self.DISTRICT, self.CANON,
+                     self.COMMODITY, self.DAY))
+                first_id = cur.fetchone()[0]
+            upsert_rows(self.conn, [self.feed_row("ZZTestMandi", modal=150)])
+            with self.conn.cursor() as cur:
+                kept = self.canonical_rows(cur)
+                cur.execute(
+                    """SELECT reason, kept_id, modal_price, source_file
+                         FROM market_intel.ingest_dupe_log
+                        WHERE state_name = %s""", (self.STATE,))
+                ledger = cur.fetchall()
+        self.assertEqual([r[0] for r in kept], [first_id])
+        self.assertEqual(kept[0][4], "test_other_source",
+                         "the existing row stays the survivor")
+        self.assertEqual(len(ledger), 1,
+                         "a second source carrying the key must be recorded")
+        reason, kept_id, modal, source = ledger[0]
+        self.assertEqual((reason, kept_id, source),
+                         ("price_differs", first_id, "data.gov.in.2019-01-02"),
+                         "disagreeing prices are 'price_differs', against the survivor")
+        self.assertEqual(modal, 150, "the refused row's price is kept")
+
+    def test_second_source_feed_is_logged_once_across_retries(self):
+        # A retried feed (the daily job restarts) re-offers the same key from the
+        # same source file. The ledger records that source once, not once per run
+        # — otherwise a flaky network would inflate the duplicate count.
+        from app.ingestion.datagov import upsert_rows
+        with self.conn.transaction(force_rollback=True):
+            with self.conn.cursor() as cur:
+                self.seed_identity(cur, ["ZZTestMandi"])
+                cur.execute(
+                    """INSERT INTO market_intel.mandi_prices
+                           (state_name, district_name, market_name, commodity_name,
+                            variety, grade, arrival_date, min_price, max_price,
+                            modal_price, source_file)
+                       VALUES (%s, %s, %s, %s, 'Other', 'FAQ', %s, 100, 200, 999,
+                               'test_other_source')""",
+                    (self.STATE, self.DISTRICT, self.CANON,
+                     self.COMMODITY, self.DAY))
+            upsert_rows(self.conn, [self.feed_row("ZZTestMandi", modal=150)])
+            first = self.scalar_ledger()
+            upsert_rows(self.conn, [self.feed_row("ZZTestMandi", modal=150)])
+            second = self.scalar_ledger()
+        self.assertEqual((first, second), (1, 1),
+                         "a retried feed is the same duplicate, not a new one")
+
+    def test_two_maps_naming_one_market_differently_are_reported(self):
+        # The store keeps the trigger map's answer, so the row is not a write
+        # error — but market_alias saying something else is a contradiction the
+        # alias maintainer has to see, and the report is the only place it shows.
+        from app.ingestion.datagov import conflicting_spellings, upsert_rows
+        with self.conn.transaction(force_rollback=True):
+            with self.conn.cursor() as cur:
+                self.seed_identity(cur, ["ZZTestMandi"])
+                cur.execute(
+                    """UPDATE public.location_alias SET canonical_name = %s
+                        WHERE kind = 'market' AND state_name = %s
+                          AND raw_name = %s""",
+                    ("ZZTestMandi Other Name", self.STATE, "ZZTestMandi"))
+            upsert_rows(self.conn, [self.feed_row("ZZTestMandi")])
+            with self.conn.cursor() as cur:
+                kept = self.canonical_rows(cur)
+                conflicts = conflicting_spellings(self.conn, self.DAY)
+        self.assertEqual(kept[0][1], "ZZTestMandi Other Name",
+                         "the store keeps the map its own trigger applies")
+        self.assertEqual(
+            conflicts,
+            [(self.STATE, "ZZTestMandi", self.CANON, "ZZTestMandi Other Name", 1)],
+            "the contradiction between the two maps must be reported")
+
+    def test_replaying_the_same_day_adds_nothing_to_the_ledger(self):
+        from app.ingestion.datagov import upsert_rows
+        with self.conn.transaction(force_rollback=True):
+            with self.conn.cursor() as cur:
+                self.seed_identity(cur, ["ZZTestMandi", "ZZTestMandi APMC"])
+            rows = [self.feed_row("ZZTestMandi"), self.feed_row("ZZTestMandi APMC")]
+            upsert_rows(self.conn, rows)
+            first = self.scalar_ledger()
+            upsert_rows(self.conn, rows)
+            second = self.scalar_ledger()
+            with self.conn.cursor() as cur:
+                kept = len(self.canonical_rows(cur))
+        self.assertEqual(first, 1)
+        self.assertEqual(second, first,
+                         "a replay of the same source file is the same data, "
+                         "not a duplicate of itself")
+        self.assertEqual(kept, 1)
+
+    def scalar_ledger(self):
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM market_intel.ingest_dupe_log"
+                        " WHERE state_name = %s", (self.STATE,))
+            return cur.fetchone()[0]
+
+    def unresolved_names(self):
+        from app.ingestion.datagov import unresolved_spellings
+        return [raw for _, raw, _ in unresolved_spellings(self.conn, self.DAY)]
 
 
 if __name__ == "__main__":

@@ -1,0 +1,12 @@
+[[entry]]
+id = 1
+type = "story"
+title = "One recorded run proves every phase, closes with a report, and leaves no debris"
+description = "A single recorded run shows the leakage, API-contract, unit and walk-forward checks passing for every phase, the closeout report states dataset counts, the model-by-horizon benchmark and verified endpoints, and the datasets and session carry no test-debris rows or orphaned processes."
+verify = "One recorded run shows the leakage, API-contract, unit and walk-forward checks passing for every phase, the closeout report states dataset counts, the benchmark table and endpoint status, and a debris query returns zero ZZTest and ZZFeatureDistrict rows with no orphaned process; pytest services/forecast/tests -q passes."
+covers = ["REQ-41", "REQ-42", "REQ-43"]
+after = []
+hitl = true
+risk = "medium"
+references = ["_bmad-output/initiative-fpi-multihorizon/api-contract.md", "_bmad-output/initiative-fpi-multihorizon/model-portfolio.md", "docs/forecast/live_monitoring.md"]
+refine = false

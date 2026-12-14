@@ -42,7 +42,7 @@ def _has_arrivals(cur) -> bool:
     cur.execute(
         """SELECT exists (
                SELECT 1 FROM information_schema.columns
-               WHERE table_schema = 'public'
+               WHERE table_schema = 'market_intel'
                  AND table_name = 'mandi_prices'
                  AND column_name = 'arrivals_tonnes')"""
     )
@@ -71,8 +71,8 @@ def load_daily_series(cur, commodity: str, mandi: str):
                        {w_sum} AS w_sum,
                        {w_price} AS w_price,
                        count(*) AS record_count
-                FROM mandi_prices
-                WHERE commodity = %s AND mandi = %s
+                FROM market_intel.mandi_prices
+                WHERE commodity_name = %s AND market_name = %s
                   AND modal_price IS NOT NULL AND modal_price > 0
                 GROUP BY arrival_date
             ) AS d
@@ -85,6 +85,63 @@ def load_daily_series(cur, commodity: str, mandi: str):
     return [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows]
 
 
+def load_series_until(cur, commodity: str, mandi: str, as_of):
+    """Leakage-safe series: observations with arrival_date <= as_of only.
+
+    Every feature builder and every model in the multi-horizon engine goes
+    through this function. `as_of` is the origin date; a row dated after it can
+    never reach a feature, which is the rule the whole redesign is held to.
+    """
+    dates, prices, counts = load_daily_series(cur, commodity, mandi)
+    keep = [i for i, d in enumerate(dates) if d <= as_of]
+    return ([dates[i] for i in keep], [prices[i] for i in keep],
+            [counts[i] for i in keep])
+
+
+def load_last_observed(cur, commodity: str, mandi: str, on_or_before,
+                       max_lookback_days: int = 60):
+    """(observed_date, price) of the last observation at or before a date.
+
+    Returns None when the series has no observation inside the lookback
+    window — the caller must then treat the baseline as unknown rather than
+    reach further back, which is what turned a 7-month hole into an April
+    price in December.
+    """
+    dates, prices, _ = load_series_until(cur, commodity, mandi, on_or_before)
+    if not dates:
+        return None
+    obs_date, price = dates[-1], prices[-1]
+    if (on_or_before - obs_date).days > max_lookback_days:
+        return None
+    return obs_date, price
+
+
+def gap_stats(dates, as_of) -> dict:
+    """Freshness of a series at an origin date, without inventing prices.
+
+    `gap_age_days` is calendar days since the last observation (0 = observed on
+    the origin date). `obs_30d` / `obs_90d` count distinct observation days, so
+    a sparse series is visible as sparse instead of masquerading as daily.
+    """
+    import datetime as _dt
+
+    if isinstance(as_of, _dt.datetime):
+        as_of = as_of.date()
+    before = [d for d in dates if d <= as_of]
+    if not before:
+        return {"gap_age_days": None, "obs_30d": 0, "obs_90d": 0,
+                "first_date": None, "last_date": None, "n_obs": 0}
+    last = before[-1]
+    return {
+        "gap_age_days": (as_of - last).days,
+        "obs_30d": sum(1 for d in before if (as_of - d).days < 30),
+        "obs_90d": sum(1 for d in before if (as_of - d).days < 90),
+        "first_date": before[0],
+        "last_date": last,
+        "n_obs": len(before),
+    }
+
+
 def load_daily_actuals(cur, for_date) -> dict[tuple[str, str], float]:
     """Return {(commodity, mandi): price} for one date, using the same
     aggregation rule as load_daily_series (so a forecast is judged against
@@ -94,16 +151,16 @@ def load_daily_actuals(cur, for_date) -> dict[tuple[str, str], float]:
     cur.execute(
         f"""SELECT d.commodity, d.mandi, {sql}::float
             FROM (
-                SELECT commodity, mandi,
+                SELECT commodity_name AS commodity, market_name AS mandi,
                        avg(modal_price) AS avg_modal,
                        min(modal_price) AS min_modal,
                        percentile_cont(0.5) WITHIN GROUP (ORDER BY modal_price) AS med_modal,
                        {w_sum} AS w_sum,
                        {w_price} AS w_price
-                FROM mandi_prices
+                FROM market_intel.mandi_prices
                 WHERE arrival_date = %s
                   AND modal_price IS NOT NULL AND modal_price > 0
-                GROUP BY commodity, mandi
+                GROUP BY commodity_name, market_name
             ) AS d
             WHERE {sql} IS NOT NULL""",
         (AGG_METHOD, AGG_METHOD, AGG_METHOD, for_date,

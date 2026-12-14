@@ -1,0 +1,38 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Commodities and mandis become links carrying storability and a maximum eligible horizon"
+description = "Every commodity links to its group, variety, grade, storability class and maximum eligible horizon, and every mandi links to its district, state and coordinates with the ones lacking coordinates flagged."
+verify = "The commodity dimension query returns a storability class and a maximum eligible horizon for every commodity, the mandi dimension query lists every mandi lacking coordinates, and pytest services/forecast/tests/test_features.py passes."
+covers = ["REQ-12", "REQ-13"]
+after = []
+hitl = true
+risk = "high"
+references = ["db/migrations/024_entity_exogenous.up.sql", "_bmad-output/initiative-fpi-multihorizon/model-portfolio.md"]
+refine = false
+
+[[entry]]
+id = 2
+type = "story"
+title = "Calendar, crop-season, festival, gap-age, arrivals-presence and MSP features join by origin date"
+description = "The feature store exposes calendar, crop-season, festival and gap-age signals plus an arrivals-presence flag and MSP floor and price-to-MSP ratio, all anchored to the forecast origin date, with missing arrivals kept NULL."
+verify = "The feature store returns calendar, crop-season, festival, gap-age, arrivals-presence and MSP features for a sampled origin date, every NULL arrival quantity is still NULL rather than zero, and pytest services/forecast/tests/test_features.py passes."
+covers = ["REQ-14", "REQ-15", "REQ-16"]
+after = [1]
+hitl = false
+risk = "medium"
+references = ["db/migrations/024_entity_exogenous.up.sql", "services/forecast/app/phase2/quality.py"]
+refine = false
+
+[[entry]]
+id = 3
+type = "story"
+title = "Weather and futures join by origin date and a leak fails the build"
+description = "District rainfall and temperature series with cumulative seasonal anomalies, and futures and forward-curve features with a missingness indicator, join only on or before the origin date, and a feature dated after the origin fails the build naming the feature, the origin and the source date."
+verify = "A feature dated after the origin fails the build and the failure names the feature, the origin date and the source date; a district with no futures returns the missingness indicator rather than a gap; pytest services/forecast/tests/test_features.py -k leakage passes."
+covers = ["REQ-17", "REQ-18", "REQ-19"]
+after = [2]
+hitl = false
+risk = "high"
+references = ["db/migrations/024_entity_exogenous.up.sql", "services/forecast/app/ingestion/datagov.py", "_bmad-output/initiative-fpi-multihorizon/prd-multihorizon-forecasting.md"]
+refine = false

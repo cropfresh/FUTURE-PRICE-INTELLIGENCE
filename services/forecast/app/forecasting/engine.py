@@ -26,98 +26,206 @@ LGBM_MIN_TRAIN = 90       # min history before the ladder promotes LightGBM
 # volatile for a trustworthy 7-day prediction. The pair simply gets no new
 # forecast (existing rows age out and surface as stale) instead of a misleading one.
 GATE_MAPE = 0.12
+# An origin older than this cannot be called an origin: the model would be
+# describing a different market week. Beyond it the pair gets no forecast.
+MAX_ORIGIN_GAP_DAYS = int(os.environ.get("FPI_MAX_ORIGIN_GAP_DAYS", "14"))
+# A series seen on fewer than this many days in the last 90 cannot support lags.
+MIN_OBS_90D = int(os.environ.get("FPI_MIN_OBS_90D", "20"))
 
 
-def _seasonal_naive(prices, horizon):
-    if len(prices) < WEEKLY_SEASONAL:
+class _ModelFamily(dict):
+    """Model name -> family, shared with the evaluation writer."""
+
+    def __missing__(self, key):  # unknown models keep their own name
+        return key
+
+
+MODEL_FAMILY = _ModelFamily({
+    "lightgbm": "lightgbm", "xgboost": "xgboost", "catboost": "catboost",
+    "ensemble": "ensemble", "ridge": "linear", "linear": "linear",
+    "ets": "ets", "holt_winters": "ets", "sarima": "arima", "arima": "arima",
+    "naive": "naive", "seasonal_naive": "seasonal_naive",
+    "moving_avg": "moving_avg",
+})
+
+
+def model_family(model: str | None) -> str | None:
+    if not model:
         return None
-    return np.resize(prices[-WEEKLY_SEASONAL:], horizon).astype(float)
+    return MODEL_FAMILY[model.lower()]
 
 
-def _moving_avg(prices, horizon, window=14):
-    if len(prices) < window:
+def _calendar_window(dates, prices, as_of, window_days):
+    """Observations inside the last `window_days` calendar days of `as_of`."""
+    if as_of is None:
+        return list(prices[-window_days:])
+    return [p for d, p in zip(dates, prices)
+            if as_of - dt.timedelta(days=window_days) < d <= as_of]
+
+
+def _seasonal_naive(prices, horizon, dates=None, as_of=None):
+    """Same-period-last-year, not "last seven rows repeated".
+
+    For each target day the value comes from the observation nearest to
+    `target - 365d` within a +/-7 day window. The previous implementation did
+    `np.resize(prices[-7:], horizon)`, which on a gap-ridden series (the
+    2026-04-22..11-25 hole) replays April and December prices alternately and
+    produced a 600 forecast against an 1800 market.
+    """
+    if not len(prices):
         return None
-    return np.full(horizon, prices[-window:].mean())
-
-
-def _lgbm_features(prices: np.ndarray, idx: int, last_date) -> list[float] | None:
-    """Feature vector for predicting the day at position idx (0-based in the
-    extended series). Lags + rolling stats + calendar features."""
-    if idx < 28:
+    if dates is None or as_of is None:
+        # Legacy call style (no dates): keep the old shape but say so.
+        if len(prices) < WEEKLY_SEASONAL:
+            return None
+        return np.resize(prices[-WEEKLY_SEASONAL:], horizon).astype(float)
+    by_day = {d: p for d, p in zip(dates, prices)}
+    out, hits = [], 0
+    for h in range(1, horizon + 1):
+        target = as_of + dt.timedelta(days=h) - dt.timedelta(days=365)
+        best = None
+        for delta in range(0, 8):
+            for cand in ((target - dt.timedelta(days=delta)),
+                         (target + dt.timedelta(days=delta))):
+                if cand in by_day:
+                    best = by_day[cand]
+                    break
+            if best is not None:
+                break
+        if best is None:
+            best = prices[-1]
+        else:
+            hits += 1
+        out.append(float(best))
+    if hits < max(1, horizon // 3):
         return None
-    window = prices[max(0, idx - 60):idx]
-    # Target-day date: idx == len(prices)-1 is the last observed day.
-    target_date = last_date + dt.timedelta(days=idx - (len(prices) - 1))
+    return np.array(out)
+
+
+def _naive(prices, horizon, dates=None, as_of=None):
+    """Last observed price, held flat: the floor every model must beat."""
+    if not len(prices):
+        return None
+    return np.full(horizon, float(prices[-1]))
+
+
+def _moving_avg(prices, horizon, window=14, dates=None, as_of=None):
+    """Mean of the observations inside the last `window` calendar days."""
+    recent = _calendar_window(dates, prices, as_of, window) \
+        if dates is not None and as_of is not None else list(prices[-window:])
+    if len(recent) < 3:
+        return None
+    return np.full(horizon, float(np.mean(recent)))
+
+
+def _cal_lag(dates, prices, as_of, days):
+    """Last price observed on or before `as_of - days` (calendar lag)."""
+    if not dates:
+        return None
+    cutoff = as_of - dt.timedelta(days=days)
+    for d, p in zip(reversed(dates), reversed(prices)):
+        if d <= cutoff:
+            return float(p)
+    return None
+
+
+def _win(dates, prices, as_of, days):
+    """Values observed in (as_of - days, as_of]."""
+    return [p for d, p in zip(dates, prices)
+            if as_of - dt.timedelta(days=days) < d <= as_of]
+
+
+def _lgbm_features(dates, prices, origin, horizon):
+    """Leakage-safe feature vector for a target at `origin + horizon`.
+
+    Every lag here is a *calendar* lag resolved against `origin`; the previous
+    implementation indexed the price array by row (`prices[idx - 7]`), which on
+    a series with multi-month holes read April when the model asked for "a week
+    ago".
+    """
+    cur = _cal_lag(dates, prices, origin, 0)
+    if cur is None:
+        return None
+    w7, w14, w30 = (_win(dates, prices, origin, d) for d in (7, 14, 30))
+    w90 = _win(dates, prices, origin, 90)
+    mean = lambda w: float(np.mean(w)) if w else None  # noqa: E731
+    std = lambda w: float(np.std(w)) if len(w) > 1 else 0.0  # noqa: E731
+    gap = (origin - max(d for d in dates if d <= origin)).days
     return [
-        prices[idx - 1],
-        prices[idx - 2],
-        prices[idx - 3],
-        prices[idx - 7],
-        prices[idx - 14],
-        prices[idx - 28],
-        window[-7:].mean(),
-        window[-14:].mean(),
-        window[-30:].mean(),
-        window[-7:].std(),
-        (prices[idx - 1] / window[-7:].mean()) if window[-7:].mean() else 1.0,
-        target_date.weekday(),
-        target_date.month,
-        target_date.day,
+        cur,
+        _cal_lag(dates, prices, origin, 7),
+        _cal_lag(dates, prices, origin, 14),
+        _cal_lag(dates, prices, origin, 28),
+        _cal_lag(dates, prices, origin, 365),
+        mean(w7), mean(w14), mean(w30), mean(w90),
+        std(w7), std(w30),
+        (cur / mean(w7)) if mean(w7) else 1.0,
+        float(origin.month), float(origin.isoweekday()), float(origin.isocalendar()[1]),
+        float(horizon), float(gap), float(len(w90)),
     ]
 
 
-def _lightgbm(prices, horizon, last_date):
-    """Gradient-boosted regression on lag/rolling/calendar features."""
+def _lightgbm(dates, prices, horizon, as_of=None):
+    """Direct multi-horizon LightGBM: one model, horizon as a feature.
+
+    Trained on (origin, horizon) -> price at origin+horizon pairs drawn from
+    observations, so the 28-day-ahead call is a direct fit, never a 28-step
+    recursive rollout. Returns None when history is too thin.
+    """
     try:
         import lightgbm as lgb
     except ImportError:
         return None
     if len(prices) < LGBM_MIN_TRAIN:
         return None
+    origin = as_of or dates[-1]
+    obs = list(zip(dates, prices))[-900:]
     X, y = [], []
-    for idx in range(28, len(prices)):
-        feats = _lgbm_features(prices, idx, last_date)
-        if feats is None:
-            continue
-        X.append(feats)
-        y.append(prices[idx])
-    if len(X) < 60:
+    for target_date, target_price in obs:
+        for h in range(1, horizon + 1):
+            o = target_date - dt.timedelta(days=h)
+            if o >= origin:
+                continue
+            feats = _lgbm_features(dates, prices, o, h)
+            if feats is None or any(v is None for v in feats):
+                continue
+            X.append(feats)
+            y.append(float(target_price))
+    if len(X) < 120:
         return None
     model = lgb.LGBMRegressor(
-        n_estimators=300, learning_rate=0.05, num_leaves=31,
+        n_estimators=250, learning_rate=0.05, num_leaves=31,
         min_child_samples=20, subsample=0.9, colsample_bytree=0.9,
         verbose=-1,
     )
     model.fit(np.array(X), np.array(y))
-    # Recursive multi-step: extend the series one day at a time.
-    ext = prices.copy()
-    preds = []
-    for _ in range(horizon):
-        feats = _lgbm_features(ext, len(ext), last_date)
-        if feats is None:
+    out = []
+    for h in range(1, horizon + 1):
+        feats = _lgbm_features(dates, prices, origin, h)
+        if feats is None or any(v is None for v in feats):
             return None
-        p = float(model.predict(np.array([feats]))[0])
-        ext = np.append(ext, p)
-        preds.append(p)
-    return np.array(preds)
+        out.append(float(model.predict(np.array([feats]))[0]))
+    return np.array(out)
 
 
-def _ensemble(prices, horizon):
+def _ensemble(prices, horizon, dates=None, as_of=None):
     """Median of seasonal_naive / moving_avg / Holt-Winters point forecasts.
     More robust than any single member on volatile series."""
     parts = []
-    sn = _seasonal_naive(prices, horizon)
+    sn = _seasonal_naive(prices, horizon, dates, as_of)
     if sn is not None:
         parts.append(sn)
-    ma = _moving_avg(prices, horizon)
+    ma = _moving_avg(prices, horizon, dates=dates, as_of=as_of)
     if ma is not None:
         parts.append(ma)
     try:
         from statsmodels.tsa.holtwinters import ExponentialSmoothing
 
-        if len(prices) >= 14:
+        recent = _calendar_window(dates, prices, as_of, 120) \
+            if dates is not None and as_of is not None else list(prices)
+        if len(recent) >= 14:
             es = ExponentialSmoothing(
-                prices, trend="add", seasonal="add",
+                recent, trend="add", seasonal="add",
                 seasonal_periods=WEEKLY_SEASONAL).fit(optimized=True)
             parts.append(np.asarray(es.forecast(horizon), dtype=float))
     except Exception:
@@ -127,16 +235,19 @@ def _ensemble(prices, horizon):
     return np.median(parts, axis=0)
 
 
-def _fit_model(prices, horizon, model: str, last_date=None):
+def _fit_model(prices, horizon, model: str, last_date=None,
+               dates=None, as_of=None):
     """Dispatch by model name chosen by the backtest harness."""
     if model == "lightgbm":
-        return _lightgbm(prices, horizon, last_date) if last_date else None
+        return _lightgbm(dates, prices, horizon, as_of) if dates else None
+    if model == "naive":
+        return _naive(prices, horizon)
     if model == "seasonal_naive":
-        return _seasonal_naive(prices, horizon)
+        return _seasonal_naive(prices, horizon, dates, as_of)
     if model == "moving_avg":
-        return _moving_avg(prices, horizon)
+        return _moving_avg(prices, horizon, dates=dates, as_of=as_of)
     if model == "ensemble":
-        return _ensemble(prices, horizon)
+        return _ensemble(prices, horizon, dates, as_of)
     return None  # holt_winters handled in forecast_series
 
 
@@ -160,26 +271,44 @@ def load_series(conn: psycopg.Connection, commodity: str, mandi: str) -> list[tu
 
 
 def forecast_series(series: list[tuple], horizon: int = HORIZON_DAYS,
-                    model: str | None = None) -> list[dict]:
+                    model: str | None = None, as_of=None) -> list[dict]:
     """series: ascending [(date, price)]. Returns [{date, price, ci_low, ci_high}].
 
     `model` is the backtest winner from model_selection (seasonal_naive /
-    moving_avg); anything else falls back to Holt-Winters."""
+    moving_avg / lightgbm / naive); anything else falls back to Holt-Winters.
+
+    Returns [] when the series cannot support a forecast: an origin older than
+    MAX_ORIGIN_GAP_DAYS, or fewer than MIN_OBS_90D observations in the last 90
+    days. An empty answer is honest — the API reports `insufficient_history`
+    rather than serving a level from a different season.
+    """
     if len(series) < MIN_HISTORY:
         return []
 
+    dates = [d for d, _ in series]
     prices = np.array([float(p) for _, p in series], dtype=float)
-    last_date = series[-1][0]
+    origin = as_of or dates[-1]
+    gap_days = (origin - max(d for d in dates if d <= origin)).days \
+        if any(d <= origin for d in dates) else 10 ** 6
+    obs_90 = sum(1 for d in dates if origin - dt.timedelta(days=90) < d <= origin)
+    if gap_days > MAX_ORIGIN_GAP_DAYS or obs_90 < MIN_OBS_90D:
+        log.info("no forecast for %s: gap_age=%sd obs_90d=%s (limits %s/%s)",
+                 series[-1], gap_days, obs_90, MAX_ORIGIN_GAP_DAYS, MIN_OBS_90D)
+        return []
+
+    last_date = dates[-1]
     residual_std = float(np.std(np.diff(prices))) if len(prices) > 2 else float(np.std(prices)) * 0.1
     residual_std = max(residual_std, float(np.mean(prices)) * 0.01)
 
-    forecasts = _fit_model(prices, horizon, model, last_date=last_date) if model else None
+    forecasts = _fit_model(prices, horizon, model, last_date=last_date,
+                           dates=dates, as_of=origin) if model else None
     if forecasts is None:
         try:
             from statsmodels.tsa.holtwinters import ExponentialSmoothing
 
+            recent = _calendar_window(dates, prices, origin, 120)
             es = ExponentialSmoothing(
-                prices,
+                recent if len(recent) >= 14 else prices,
                 trend="add",
                 seasonal="add",
                 seasonal_periods=WEEKLY_SEASONAL if len(prices) >= 2 * WEEKLY_SEASONAL else None,
@@ -234,13 +363,24 @@ def evaluate_yesterday(conn: psycopg.Connection,
     Defaults to yesterday (the daily-job case); pass a date to backfill
     evaluations for days where both forecast and actual exist."""
     yesterday = for_date or (dt.date.today() - dt.timedelta(days=1))
-    from app.forecasting.series import load_daily_actuals
+    from app.forecasting.series import load_daily_actuals, load_series_until
     with conn.cursor() as cur:
+        # One issuing run per key. A daily re-run rewrites the same rolling
+        # window, so the table holds several rows for one target date; a row
+        # whose generated_at is after its forecast date is not a forecast and
+        # must never be scored as one. Prefer a run made on or before the
+        # target, latest such run first.
         cur.execute(
-            """SELECT commodity, mandi, forecast_price, model, horizon_days
+            """SELECT DISTINCT ON (commodity, mandi, horizon_days, model)
+                      commodity, mandi, forecast_price, model, horizon_days,
+                      generated_at, data_cutoff_date
                FROM price_forecasts
-               WHERE forecast_for_date = %s""",
-            (yesterday,),
+               WHERE forecast_for_date = %s
+               ORDER BY commodity, mandi, horizon_days, model,
+                        (generated_at IS NOT NULL
+                         AND generated_at::date <= %s) DESC,
+                        generated_at DESC NULLS LAST""",
+            (yesterday, yesterday),
         )
         rows = cur.fetchall()
         if not rows:
@@ -252,20 +392,88 @@ def evaluate_yesterday(conn: psycopg.Connection,
         actuals = load_daily_actuals(cur, yesterday)
         if not actuals:
             return 0
+        # Direction is judged against the last price actually OBSERVED on or
+        # before the origin date, not against the calendar origin day: with the
+        # 2026-04-22..11-25 upstream hole the origin day is often absent, and
+        # judging against it left 131 of 559 rows with a NULL direction when
+        # the direction was in fact knowable. A baseline older than the
+        # lookback is not used — a stale level is not an origin.
+        lookback = 60
+        series_cache: dict[tuple[str, str], tuple[list, list]] = {}
+
+        def origin_price(pair: tuple[str, str], origin: dt.date):
+            if pair not in series_cache:
+                dates, prices, _ = load_series_until(
+                    cur, pair[0], pair[1], yesterday)
+                series_cache[pair] = (dates, prices)
+            dates, prices = series_cache[pair]
+            idx = [i for i, d in enumerate(dates) if d <= origin]
+            if not idx:
+                return None, None
+            obs_date, price = dates[idx[-1]], prices[idx[-1]]
+            gap = (origin - obs_date).days
+            if gap > lookback:
+                return None, gap
+            return price, gap
+
         inserted = 0
-        for commodity, mandi, forecast_price, model, horizon_days in rows:
+        for (commodity, mandi, forecast_price, model, horizon_days,
+             generated_at, data_cutoff) in rows:
             actual = actuals.get((commodity, mandi))
             if actual is None:
                 continue
+            f, a = float(forecast_price), float(actual)
+            signed = (f - a) / a if a else None
+            horizon = int(horizon_days) if horizon_days is not None else None
+            # The lead is what the market actually had to move: the run's own
+            # data cutoff to the target date. The window offset (horizon_days)
+            # is not that number, because every daily run rewrites the window.
+            lead = ((yesterday - data_cutoff).days
+                    if data_cutoff is not None else horizon)
+            origin_date = (yesterday - dt.timedelta(days=lead)
+                           if lead is not None else None)
+            o, gap = (origin_price((commodity, mandi), origin_date)
+                      if origin_date else (None, None))
+            direction = None
+            if o is not None:
+                direction = bool((f >= o) == (a >= o))
+            quality = ("lookahead" if generated_at is not None
+                       and generated_at.date() > yesterday
+                       else "no_origin" if o is None else "ok")
             cur.execute(
                 """INSERT INTO forecast_evaluations
                        (commodity, mandi, forecast_for_date, forecast_price,
-                        actual_price, abs_error, model, horizon_days)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                   ON CONFLICT DO NOTHING""",
+                        actual_price, abs_error, signed_pct_error, pct_error,
+                        direction_correct, actual_arrival_date,
+                        model, horizon_days, origin_date, origin_price,
+                        gap_age_days, model_family, lead_days, bias_error,
+                        bias_pct, forecast_generated_at, quality_flag)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                           %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT (commodity, mandi, forecast_for_date,
+                                horizon_days, model)
+                   DO UPDATE SET
+                       forecast_price = EXCLUDED.forecast_price,
+                       actual_price = EXCLUDED.actual_price,
+                       abs_error = EXCLUDED.abs_error,
+                       signed_pct_error = EXCLUDED.signed_pct_error,
+                       pct_error = EXCLUDED.pct_error,
+                       direction_correct = EXCLUDED.direction_correct,
+                       actual_arrival_date = EXCLUDED.actual_arrival_date,
+                       origin_date = EXCLUDED.origin_date,
+                       origin_price = EXCLUDED.origin_price,
+                       gap_age_days = EXCLUDED.gap_age_days,
+                       model_family = EXCLUDED.model_family,
+                       lead_days = EXCLUDED.lead_days,
+                       bias_error = EXCLUDED.bias_error,
+                       bias_pct = EXCLUDED.bias_pct,
+                       forecast_generated_at = EXCLUDED.forecast_generated_at,
+                       quality_flag = EXCLUDED.quality_flag""",
                 (commodity, mandi, yesterday, forecast_price, actual,
-                 abs(float(actual) - float(forecast_price)), model,
-                 int(horizon_days)),
+                 abs(a - f), signed, abs(signed) if signed is not None else None,
+                 direction, yesterday, model, horizon, origin_date, o, gap,
+                 model_family(model), lead, a - f,
+                 (a - f) / a if a else None, generated_at, quality),
             )
             inserted += cur.rowcount
     return inserted
@@ -297,8 +505,9 @@ def run_daily(conn: psycopg.Connection, horizon: int | None = None,
     if pairs is None:
         with conn.cursor() as cur:
             cur.execute(
-                """SELECT DISTINCT commodity AS commodity, mandi AS mandi
-                   FROM mandi_prices
+                """SELECT DISTINCT commodity_name AS commodity,
+                                  market_name AS mandi
+                   FROM market_intel.mandi_prices
                    WHERE modal_price IS NOT NULL""")
             pairs = cur.fetchall()
 

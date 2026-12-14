@@ -1,6 +1,6 @@
 """Location-aware market rates for the /forecast page (FPI-004).
 
-Reads mandi_geo for coordinates and mandi_prices for the latest daily rate
+Reads mandi_geo for coordinates and market_intel.mandi_prices for the latest daily rate
 per mandi (30-day window). Distance is great-circle
 (recommend._haversine_km) from the user's lat/lon.
 
@@ -64,8 +64,8 @@ def rates_nearby(conn, commodity: str, lat: float, lon: float,
                  max_results: int = 25) -> dict:
     """Latest daily rate per nearby mandi + 7-day change + freshness."""
     with conn.cursor() as cur:
-        cur.execute("SELECT max(arrival_date) FROM mandi_prices "
-                    "WHERE commodity = %s", (commodity,))
+        cur.execute("SELECT max(arrival_date) FROM market_intel.mandi_prices "
+                    "WHERE commodity_name = %s", (commodity,))
         as_of = cur.fetchone()[0]
     if as_of is None:
         return {"commodity": commodity, "as_of": None, "mandis": [],
@@ -76,17 +76,18 @@ def rates_nearby(conn, commodity: str, lat: float, lon: float,
     prev: dict[str, object] = {}
     if names:
         with conn.cursor() as cur:
-            # Latest row per mandi (index uq_mandi_prices covers
-            # commodity+mandi+arrival_date, so this never scans the raw
-            # table wider than the commodity's recent window).
+            # Latest row per mandi (the canonical store's business key covers
+            # market_name+arrival_date, so this never scans the raw table wider
+            # than the commodity's recent window).
             cur.execute(
-                """SELECT DISTINCT ON (mandi)
-                          mandi, arrival_date, min_price, max_price, modal_price
-                   FROM mandi_prices
-                   WHERE commodity = %s AND mandi = ANY(%s)
+                """SELECT DISTINCT ON (market_name)
+                          market_name AS mandi, arrival_date, min_price, max_price,
+                          modal_price
+                   FROM market_intel.mandi_prices
+                   WHERE commodity_name = %s AND market_name = ANY(%s)
                      AND arrival_date > %s - %s AND arrival_date <= %s
                      AND modal_price > 0
-                   ORDER BY mandi, arrival_date DESC""",
+                   ORDER BY market_name, arrival_date DESC""",
                 (commodity, names, as_of, LOOKBACK_DAYS, as_of),
             )
             for mandi, a, mn, mx, mp in cur.fetchall():
@@ -96,15 +97,16 @@ def rates_nearby(conn, commodity: str, lat: float, lon: float,
             # (weekly-reporting mandis have no row exactly 7 days earlier).
             cur.execute(
                 """SELECT l.mandi, p.modal_price
-                   FROM (SELECT DISTINCT ON (mandi) mandi, arrival_date
-                         FROM mandi_prices
-                         WHERE commodity = %s AND mandi = ANY(%s)
+                   FROM (SELECT DISTINCT ON (market_name) market_name AS mandi,
+                                arrival_date
+                         FROM market_intel.mandi_prices
+                         WHERE commodity_name = %s AND market_name = ANY(%s)
                            AND arrival_date > %s - %s AND arrival_date <= %s
                            AND modal_price > 0
-                         ORDER BY mandi, arrival_date DESC) l
+                         ORDER BY market_name, arrival_date DESC) l
                    CROSS JOIN LATERAL
-                        (SELECT modal_price FROM mandi_prices p
-                         WHERE p.commodity = %s AND p.mandi = l.mandi
+                        (SELECT modal_price FROM market_intel.mandi_prices p
+                         WHERE p.commodity_name = %s AND p.market_name = l.mandi
                            AND p.arrival_date BETWEEN l.arrival_date - 10
                                AND l.arrival_date - 4 AND p.modal_price > 0
                          ORDER BY p.arrival_date DESC LIMIT 1) p""",
@@ -204,8 +206,8 @@ def forecast_nearby(conn, commodity: str, lat: float, lon: float,
     from app.forecasting import engine
 
     with conn.cursor() as cur:
-        cur.execute("SELECT max(arrival_date) FROM mandi_prices "
-                    "WHERE commodity = %s", (commodity,))
+        cur.execute("SELECT max(arrival_date) FROM market_intel.mandi_prices "
+                    "WHERE commodity_name = %s", (commodity,))
         as_of = cur.fetchone()[0]
     if as_of is None:
         return {"commodity": commodity, "as_of": None, "scope": "no_data",
