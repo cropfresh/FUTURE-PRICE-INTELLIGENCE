@@ -472,3 +472,14 @@ Four of the five long-standing failures in `test_phase2_canonicalization.py` and
   (applied 2026-12-14, idempotent: re-run inserts 0). Test after: 1 passed.
   Both of these are the same shape: a data defect the backfill surfaces, fixed by
   a mapping row, never by weakening the test.
+
+## Story 1.3 — classed gaps and the continuity indicator (epic-data-truth), 2026-12-15
+
+- **STATUS:** APPROVED - implemented (indicator live; the ledger rebuild still waits on the bulk-write approval)
+- **LAST UPDATED:** 2026-12-15
+- **STATUS EVIDENCE:** 2026-12-15 on `127.0.0.1:5433/market_intel` — `db/migrations/031_continuity_indicator.up.sql` applied (SLI view rebuilt on the resolved 4-part identity + `continuity_sli_top200`; 200 rows, 1 passing, window 26, required 24); `app/health.py::continuity_indicator` returns the frame with `unclassed_gap_days` (0 while the ledger is empty); `pytest tests/test_phase2_canonicalization.py::GapClassifierTests` plus the new indicator and ledger DB tests → 9 passed; `scripts/daily_job.py` refreshes the matview (`REFRESH MATERIALIZED VIEW CONCURRENTLY`) and reports the indicator, failures landing in `job_alerts`; `GET /admin/health` carries the same `continuity` block.
+- **NOTES:**
+  - Five-day acceptance: 018 stores one ledger row per same-class stretch, so "five gap records, one per day" is proven at the day level — `classify()` expanded to days by `test_five_day_hole_records_every_day_once`, each day carrying a class, none twice. A per-day table would 7× the ledger (56M rows) for no consumer.
+  - The 025 view grouped by (commodity, mandi) from before 029: after identity resolution one series could hold two ranks. 031 rebuilds it on `(state, district, market, commodity)` and adds `months_spanned` so a young series is told apart from a holey one; `lab/coverage_audit.py::continuity_sli` reads the matview, one definition for the audit and the health read.
+  - **OPEN:** `calendar_gaps` is still empty — the rebuild (`gaps.refresh`, dry-run re-proven 2026-12-15 on the dev DB inside a force-rollback transaction: 8,399,520 records / 57,720,832 gap-days — 8,332,119 upstream + 67,401 ingest-side records (293,817 ingest days), 577.1 s, rolled back to 0 rows) remains blocked on the bulk-write approval. After a real rebuild, `unclassed_gap_days` ≈ 293,817 (the ingest_gap residue), not 0.
+  - **Pre-existing red tests (left alone):** `IdentityWritePathTests` (7) fail because `normalize()` drops `ZZTestState` under the default `INGEST_STATES`, and `test_every_commodity_spelling_is_aliased` exceeds the 180 s statement timeout — baseline 24 passed / 8 failed before this story's changes.

@@ -35,7 +35,6 @@ from app import config  # noqa: E402
 from app.db import connect  # noqa: E402
 
 THIN_SHARE = 0.05
-SLI_TOP_SERIES = 200
 SLI_MONTHS_REQUIRED = 24
 SLI_WINDOW_MONTHS = 26
 ARCHIVE_GLOB = os.path.join(os.path.dirname(__file__), "..", "downloads",
@@ -107,84 +106,33 @@ def thin_runs(coverage, days):
 
 
 def continuity_sli(cur):
-    """Top-200 series by *recent* volume: months covered in the last 26 months.
+    """Top-200 series against the 24-of-26-month bar (REQ-09).
 
-    Ranking by all-time volume measures the catalogue's history, not its
-    continuity — a series that last traded in 2021 would score zero and drag
-    the SLI down while saying nothing about today's pipeline. Recent volume is
-    what the serving path actually depends on.
+    Reads market_intel.continuity_sli_top200 — the single SQL definition the
+    daily job refreshes — so this audit and GET /admin/health can never
+    disagree about which series are top and how many months they cover.
     """
-    window = (f"current_date - ({SLI_WINDOW_MONTHS} || ' months')::interval")
     cur.execute(
-        f"""SELECT state_name, district_name, market_name, commodity_name,
-                   count(*) AS rows
-              FROM market_intel.mandi_prices
-             WHERE arrival_date >= {window}
-             GROUP BY 1, 2, 3, 4
-             ORDER BY rows DESC
-             LIMIT %s""",
-        (SLI_TOP_SERIES,),
+        """SELECT state_name, market_name, commodity_name,
+                  months_present, months_spanned, meets_continuity_slo
+             FROM market_intel.continuity_sli_top200
+            ORDER BY rank"""
     )
-    top = cur.fetchall()
-    cur.execute(
-        f"""SELECT p.state_name, p.district_name, p.market_name, p.commodity_name,
-                   count(DISTINCT date_trunc('month', p.arrival_date)::date) AS months
-              FROM market_intel.mandi_prices p
-             WHERE (p.state_name, p.district_name, p.market_name, p.commodity_name)
-                   IN (SELECT s.state_name, s.district_name, s.market_name,
-                              s.commodity_name
-                         FROM market_intel.mandi_prices s
-                        WHERE s.arrival_date >= {window}
-                        GROUP BY 1, 2, 3, 4
-                        ORDER BY count(*) DESC LIMIT %s)
-               AND p.arrival_date >= {window}
-             GROUP BY 1, 2, 3, 4""",
-        (SLI_TOP_SERIES,),
-    )
-    covered = {(r[0], r[1], r[2], r[3]): int(r[4]) for r in cur.fetchall()}
-    passing = sum(1 for r in top
-                  if covered.get((r[0], r[1], r[2], r[3]),
-                                 0) >= SLI_MONTHS_REQUIRED)
-    # A strict 24-of-26 target is unreachable while the upstream hole removes
-    # seven months from every series. The ratio below divides months covered by
-    # months *spanned*, so continuity is still measurable during a hole.
-    cur.execute(
-        f"""SELECT p.state_name, p.district_name, p.market_name, p.commodity_name,
-                   count(DISTINCT date_trunc('month', p.arrival_date)::date) AS months,
-                   (extract(year FROM max(p.arrival_date)) * 12
-                    + extract(month FROM max(p.arrival_date)))
-                   - (extract(year FROM min(p.arrival_date)) * 12
-                      + extract(month FROM min(p.arrival_date))) + 1 AS span
-              FROM market_intel.mandi_prices p
-             WHERE p.arrival_date >= {window}
-               AND (p.state_name, p.district_name, p.market_name, p.commodity_name)
-                   IN (SELECT s.state_name, s.district_name, s.market_name,
-                              s.commodity_name
-                         FROM market_intel.mandi_prices s
-                        WHERE s.arrival_date >= {window}
-                        GROUP BY 1, 2, 3, 4
-                        ORDER BY count(*) DESC LIMIT %s)
-             GROUP BY 1, 2, 3, 4""",
-        (SLI_TOP_SERIES,),
-    )
-    spans = {(r[0], r[1], r[2], r[3]): (int(r[4]), max(1, int(r[5])))
-             for r in cur.fetchall()}
-    ratios = [m / s for k, (m, s) in spans.items() if k in
-              {(r[0], r[1], r[2], r[3]) for r in top}]
-    ratios.sort()
-    worst = sorted(top, key=lambda r: covered.get((r[0], r[1], r[2], r[3]), 0))[:5]
+    rows = cur.fetchall()
+    months = [int(r[3]) for r in rows]
+    ratios = sorted(int(r[3]) / max(1, int(r[4])) for r in rows)
+    passing = sum(1 for r in rows if r[5])
+    worst = sorted(rows, key=lambda r: int(r[3]))[:5]
     return {
-        "series": len(top),
+        "series": len(rows),
         "passing": passing,
-        "sli": passing / len(top) if top else 0.0,
+        "sli": passing / len(rows) if rows else 0.0,
         "window_months": SLI_WINDOW_MONTHS,
         "months_required": SLI_MONTHS_REQUIRED,
-        "median_months": (sorted(covered.values())[len(covered) // 2]
-                          if covered else 0),
+        "median_months": (sorted(months)[len(months) // 2] if months else 0),
         "median_coverage_ratio": ratios[len(ratios) // 2] if ratios else 0.0,
-        "worst": [{"series": f"{r[0]} / {r[2]} / {r[3]}",
-                   "months": covered.get((r[0], r[1], r[2], r[3]), 0)}
-                  for r in worst],
+        "worst": [{"series": f"{r[0]} / {r[1]} / {r[2]}",
+                   "months": int(r[3])} for r in worst],
     }
 
 

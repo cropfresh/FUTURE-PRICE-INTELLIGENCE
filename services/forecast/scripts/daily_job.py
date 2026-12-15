@@ -23,7 +23,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app import config  # noqa: E402
 from app.db import connect  # noqa: E402
 from app.forecasting.engine import run_daily  # noqa: E402
-from app.health import alert, check_and_alert, record_field_population  # noqa: E402
+from app.health import (alert, check_and_alert, continuity_indicator,
+                        record_field_population)  # noqa: E402
 from app.recommend import recommend  # noqa: E402
 from backtest import run as run_backtest  # noqa: E402
 
@@ -135,6 +136,22 @@ def run(n_pairs: int, n_commodities: int) -> dict:
                   f"(skipped {f.get('pairs_skipped')}, gated {f.get('pairs_gated')})",
                   context={"date": today.isoformat(), **f})
         out["data_health"] = check_and_alert(conn)
+        # REQ-09: refresh the top-200 SLI once a day, then report it. The
+        # refresh scans the store, so the health read polls only the matview;
+        # a failed refresh or report is a job_alerts row, not a crashed run.
+        try:
+            with conn.cursor() as cur:
+                cur.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY "
+                            "market_intel.continuity_sli_top200")
+        except Exception as e:  # noqa: BLE001
+            alert(conn, "daily_job",
+                  f"continuity SLI not refreshed: {e}")
+        try:
+            out["continuity"] = continuity_indicator(conn)
+        except Exception as e:  # noqa: BLE001
+            out["continuity"] = {"ok": False, "error": str(e)}
+            alert(conn, "daily_job",
+                  f"continuity indicator not reported: {e}")
     return out
 
 

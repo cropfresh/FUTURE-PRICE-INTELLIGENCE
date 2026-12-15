@@ -68,6 +68,29 @@ class GapClassifierTests(unittest.TestCase):
         self.assertEqual(runs[1][:2], (dt.date(2026, 4, 25), dt.date(2026, 4, 25)))
         self.assertEqual(runs[2][:2], (dt.date(2026, 4, 26), dt.date(2026, 4, 26)))
 
+    def test_five_day_hole_records_every_day_once(self):
+        # Story 1.3 / REQ-07: a known 5-day hole yields five classed
+        # day-records — every day of the stretch, each carrying a class,
+        # no day twice — however the ledger groups them into rows.
+        days = {dt.date(2026, 6, 2): ("upstream_gap", "feed_live:9_rows"),
+                dt.date(2026, 6, 3): ("upstream_gap", "feed_live:9_rows")}
+        runs = classify(dt.date(2026, 6, 1), dt.date(2026, 6, 5), days)
+        day_records = []
+        for start, end, cls, _covered, _evidence in runs:
+            day = start
+            while day <= end:
+                day_records.append((day, cls))
+                day += dt.timedelta(days=1)
+        self.assertEqual(day_records, [
+            (dt.date(2026, 6, 1), "ingest_gap"),
+            (dt.date(2026, 6, 2), "upstream_gap"),
+            (dt.date(2026, 6, 3), "upstream_gap"),
+            (dt.date(2026, 6, 4), "ingest_gap"),
+            (dt.date(2026, 6, 5), "ingest_gap"),
+        ])
+        self.assertEqual(len(day_records),
+                         len({d for d, _ in day_records}))
+
     def test_single_day_gap(self):
         runs = classify(dt.date(2026, 3, 7), dt.date(2026, 3, 7), {})
         self.assertEqual(runs, [(dt.date(2026, 3, 7), dt.date(2026, 3, 7),
@@ -373,6 +396,55 @@ class Phase2DatabaseTests(unittest.TestCase):
             "SELECT gap_class, count(*) FROM market_intel.calendar_gaps GROUP BY 1"))
         self.assertLessEqual(set(counts), {"upstream_gap", "ingest_gap"})
 
+    def test_continuity_indicator_reports_the_top_200_frame(self):
+        # Story 1.3 / REQ-09: the daily indicator states its denominator, the
+        # 24-of-26 bar, and the unclassed residue as a number (zero when none).
+        from app.health import continuity_indicator
+
+        ind = continuity_indicator(self.conn)
+        self.assertEqual(ind["months_window"], 26)
+        self.assertEqual(ind["months_required"], 24)
+        self.assertGreater(ind["series"], 0)
+        self.assertLessEqual(ind["series"], 200)
+        self.assertGreaterEqual(ind["unclassed_gap_days"], 0)
+        self.assertIsInstance(ind["unclassed_gap_days"], int)
+        self.assertLessEqual(len(ind["worst"]), 5)
+        for entry in ind["worst"]:
+            self.assertLess(entry["months_present"], 24)
+
+    def test_ledger_uniqueness_refuses_a_duplicate_record(self):
+        # Story 1.3 / REQ-07: a second build cannot duplicate a series' gap
+        # record — the unique key refuses it, so a re-run leaves the ledger
+        # row count unchanged.
+        insert = """INSERT INTO market_intel.calendar_gaps
+                        (state_name, district_name, market_name, commodity_name,
+                         gap_start, gap_end, gap_days, gap_class, evidence,
+                         feed_days_covered, run_id)
+                    VALUES ('ZZTestState', 'ZZTestdistrict', 'ZZTestMandi',
+                            'ZZTestcom', %s, %s, 5, 'upstream_gap', 'test',
+                            5, 'zz-gap-test')"""
+        params = (dt.date(2026, 6, 1), dt.date(2026, 6, 5))
+        with self.conn.transaction(force_rollback=True):
+            with self.conn.cursor() as cur:
+                cur.execute(insert, params)
+            with self.assertRaises(psycopg.errors.UniqueViolation):
+                with self.conn.cursor() as cur:
+                    cur.execute(insert, params)
+
+    def test_ledger_refuses_a_gap_without_a_class(self):
+        # Story 1.3 / REQ-07: no third class — the column refuses NULL, so a
+        # recorded day always carries one of the two classes.
+        with self.conn.transaction(force_rollback=True):
+            with self.assertRaises(psycopg.errors.NotNullViolation):
+                self.one(
+                    """INSERT INTO market_intel.calendar_gaps
+                           (state_name, district_name, market_name,
+                            commodity_name, gap_start, gap_end, gap_days,
+                            gap_class, evidence)
+                       VALUES ('ZZTestState', 'ZZTestdistrict', 'ZZTestMandi',
+                               'ZZTestcom', %s, %s, 5, NULL, 'test')""",
+                    (dt.date(2026, 6, 1), dt.date(2026, 6, 5)))
+
     # -- ledger recording is probe-verified --------------------------------
 
     def _run(self, start, end):
@@ -541,14 +613,24 @@ class IdentityWritePathTests(unittest.TestCase):
         return market_id
 
     def feed_row(self, mandi, modal=150):
-        """A record in the feed's own shape, normalized as the ingest does."""
+        """A record in the feed's own shape, normalized as the ingest does.
+
+        normalize() refuses a state outside INGEST_STATES (the feed run's
+        allowlist), which is not what these tests pin, so the allowlist carries
+        the test state for the duration of the call.
+        """
+        from app import config
         from app.ingestion.datagov import normalize
-        return normalize({
-            "commodity": self.COMMODITY, "market": mandi, "state": self.STATE,
-            "district": self.DISTRICT, "variety": "Other", "grade": "FAQ",
-            "arrival_date": "02/01/2019",
-            "min_price": 100, "max_price": 200, "modal_price": modal,
-        })
+        with mock.patch.object(config, "INGEST_STATES", [self.STATE]):
+            row = normalize({
+                "commodity": self.COMMODITY, "market": mandi, "state": self.STATE,
+                "district": self.DISTRICT, "variety": "Other", "grade": "FAQ",
+                "arrival_date": "02/01/2019",
+                "min_price": 100, "max_price": 200, "modal_price": modal,
+            })
+        self.assertIsNotNone(
+            row, f"normalize refused the {self.STATE} feed row for {mandi}")
+        return row
 
     def canonical_rows(self, cur):
         cur.execute(

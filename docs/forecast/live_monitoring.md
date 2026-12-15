@@ -1,8 +1,8 @@
 # Live monitoring, SLOs and alerting
 
 **STATUS:** APPROVED - implemented
-**LAST UPDATED:** 2026-12-14
-**STATUS EVIDENCE:** 2026-12-14 (story 1.2 + suite repairs) — `db/migrations/027_identity_write_path` applied after a BEGIN/ROLLBACK dry run (table + view created, then committed); `db/migrations/028_data_quality_alias_and_gap_repair` applied twice (idempotent: second run INSERT 1+1, DELETE 0) — 5 commodity spellings aliased (ids 842–846) and the disproved 2025-11-07..28 upstream-gap row removed after a live probe of resource `35985678-0d79-46b4-9ed6-6f13308a1d24` returned `total` 17,112 for Arrival_Date 17/11/2025; `pytest tests/test_phase2_canonicalization.py tests/test_phase_k2_identity.py -q` → 45 passed, 1 failed (`test_quality_mart_covers_every_series`, stale while `gap-repair-2026` writes the store). 2026-12-14 (story 1.1) — `lab/eval_forensics.py` run on the live DB: 559 scored rows, four-field population `pct_error 559 / bias 559 / direction 558 / bucket 559`, residual NULLs `pct_error 0, direction 1 (backfillable), bucket 0`, divergence cause named `statistic` (live mean 18.70% vs backtest median 14.29%) with its reproducing query printed; migration `026_evaluation_bucket_from_lead` applied on the dev DB 2026-12-14 (column now `derived from lead_days`, 0 rows disagreeing) and `lab/eval_forensics.py --verify` → 7/7 assertions pass; `pytest tests/test_accuracy_gates.py tests/test_phase_b.py -q` → 19 passed. Earlier 2026-12-14 — `forecast_evaluations` holds 142 scored rows for `forecast_for_date = 2026-12-13` with `pct_error`, `direction_correct` and `bias_error` all non-NULL; `db/migrations/025_evaluation_integrity_repair.up.sql` creates `public.v_live_accuracy_by_horizon`, `public.v_accuracy_claim_check` and `market_intel.v_series_continuity_sli`; `services/forecast/app/health.py::alert` suppresses duplicates for `FPI_ALERT_DEDUPE_HOURS` (default 12).
+**LAST UPDATED:** 2026-12-15
+**STATUS EVIDENCE:** 2026-12-15 (story 1.3) — `db/migrations/031_continuity_indicator.up.sql` applied on the dev DB: the SLI is rebuilt on the resolved 4-part identity and backed by `market_intel.continuity_sli_top200` (200 rows, 1 passing, window 26 / required 24); `app/health.py::continuity_indicator` reports the frame with `unclassed_gap_days` (0 while `calendar_gaps` is empty); `pytest tests/test_phase2_canonicalization.py::GapClassifierTests` + the new indicator/ledger DB tests → 9 passed; `scripts/daily_job.py` refreshes the matview with `REFRESH MATERIALIZED VIEW CONCURRENTLY` and reports the indicator, a failure landing in `job_alerts`. 2026-12-14 (story 1.2 + suite repairs) — `db/migrations/027_identity_write_path` applied after a BEGIN/ROLLBACK dry run (table + view created, then committed); `db/migrations/028_data_quality_alias_and_gap_repair` applied twice (idempotent: second run INSERT 1+1, DELETE 0) — 5 commodity spellings aliased (ids 842–846) and the disproved 2025-11-07..28 upstream-gap row removed after a live probe of resource `35985678-0d79-46b4-9ed6-6f13308a1d24` returned `total` 17,112 for Arrival_Date 17/11/2025; `pytest tests/test_phase2_canonicalization.py tests/test_phase_k2_identity.py -q` → 45 passed, 1 failed (`test_quality_mart_covers_every_series`, stale while `gap-repair-2026` writes the store). 2026-12-14 (story 1.1) — `lab/eval_forensics.py` run on the live DB: 559 scored rows, four-field population `pct_error 559 / bias 559 / direction 558 / bucket 559`, residual NULLs `pct_error 0, direction 1 (backfillable), bucket 0`, divergence cause named `statistic` (live mean 18.70% vs backtest median 14.29%) with its reproducing query printed; migration `026_evaluation_bucket_from_lead` applied on the dev DB 2026-12-14 (column now `derived from lead_days`, 0 rows disagreeing) and `lab/eval_forensics.py --verify` → 7/7 assertions pass; `pytest tests/test_accuracy_gates.py tests/test_phase_b.py -q` → 19 passed. Earlier 2026-12-14 — `forecast_evaluations` holds 142 scored rows for `forecast_for_date = 2026-12-13` with `pct_error`, `direction_correct` and `bias_error` all non-NULL; `db/migrations/025_evaluation_integrity_repair.up.sql` creates `public.v_live_accuracy_by_horizon`, `public.v_accuracy_claim_check` and `market_intel.v_series_continuity_sli`; `services/forecast/app/health.py::alert` suppresses duplicates for `FPI_ALERT_DEDUPE_HOURS` (default 12).
 
 ## What runs daily
 
@@ -36,8 +36,12 @@ Aggregates:
   claimed accuracy is supported by the rows behind it
 - `GET /api/v1/accuracy/summary` — the API view of the same numbers
   (scored rows only, mean **and** median, corrected bias sign, `freshness_ok`)
-- `market_intel.v_series_continuity_sli` — per-series continuity (days present,
-  largest hole, months covered in the last 26)
+- `market_intel.v_series_continuity_sli` (+ the materialized
+  `market_intel.continuity_sli_top200` the daily job refreshes) — the OKR-3
+  indicator: the 200 busiest series on the resolved identity, months covered
+  against the 24-of-26-month bar, reported per daily run as
+  `continuity` (pass share, residue, worst series) and served by
+  `GET /admin/health`
 
 ## SLOs
 
@@ -49,6 +53,7 @@ surface at `GET /admin/health`; the dashboard reads the same table.
 |---|---|---|---|
 | Ingest freshness | `max(arrival_date) >= today - 1` on a normal working day | `SELECT max(arrival_date) FROM market_intel.mandi_prices` | `data_health` — `stale` |
 | Series continuity | largest hole between arrival dates ≤ 14 days | `data_health` / `v_series_continuity_sli` | `data_health` — `gap_alert` |
+| Top-200 continuity (OKR-3) | each of the 200 busiest series covers ≥ 24 of the last 26 months | `continuity_sli_top200` via `/admin/health` `continuity` | `daily_job` alert when the refresh or the report fails |
 | Serving availability | at least 1 pair forecast per daily run; ≥ 90 % of gate-passing pairs | `daily_job` output `forecasts.pairs_forecast` | `daily_job` — "serving SLO breach: 0 forecasts issued" |
 | Evaluation coverage | ≥ 80 % of yesterday's served forecasts have a scored row | `forecast_evaluations` vs `price_forecasts` for `forecast_for_date = today - 1` | `daily_job` records `evaluations_yesterday` |
 | Evaluation integrity | 0 % NULL `pct_error` / `direction_correct` / `bias_error` on scored rows | same table | `lab/eval_forensics.py --verify` |
@@ -70,10 +75,13 @@ SELECT count(*) FROM forecast_evaluations
  WHERE quality_flag = 'ok'
    AND (pct_error IS NULL OR direction_correct IS NULL OR bias_error IS NULL);
 
--- continuity: worst holes
-SELECT commodity_name, market_name, rows_in_window, months_present, coverage_pct
-  FROM market_intel.v_series_continuity_sli
- ORDER BY coverage_pct ASC LIMIT 20;
+-- continuity (OKR-3): top-200 series failing the 24-of-26 bar, read from the
+-- matview the daily job refreshes (the raw view scans the whole store)
+SELECT rank, commodity_name, market_name, months_present, months_spanned,
+       meets_continuity_slo
+  FROM market_intel.continuity_sli_top200
+ WHERE NOT meets_continuity_slo
+ ORDER BY months_present ASC LIMIT 20;
 ```
 
 ## Alert routing and damping
@@ -99,7 +107,10 @@ Nothing pages a human — see "Open gaps" below.
 3. Confirm `market_intel.daily_import_log` has a `success` row for the rerun.
 
 **Gap breach (`gap_alert`)**
-1. `SELECT * FROM market_intel.v_series_continuity_sli ORDER BY max_gap_days DESC;`
+1. `SELECT rank, commodity_name, market_name, months_present, months_spanned
+   FROM market_intel.continuity_sli_top200 WHERE NOT meets_continuity_slo
+   ORDER BY months_present LIMIT 20;` — a short `months_spanned` marks a young
+   series; a long one with few `months_present` marks holes.
 2. If the hole is upstream, backfill it with
    `python -m lab.backfill_history --from <d1> --to <d2>` (long; it writes per
    day and is resumable) and then rebuild the marts.

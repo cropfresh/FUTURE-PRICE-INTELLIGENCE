@@ -578,8 +578,14 @@ def health():
             f_latest, f_total = cur.fetchone()
             # FPI-003: coverage quality + recent failure alerts, so an ingest
             # outage is visible here without shell access to the server.
-            from app.health import data_health
+            from app.health import continuity_indicator, data_health
             coverage = data_health(conn)
+            try:
+                # A missing 031 must not blank the health read; aggregates only
+                # (the per-series list stays in the daily job output).
+                continuity = continuity_indicator(conn, detail=False)
+            except Exception as e:  # pragma: no cover - surfaced for ops
+                continuity = {"ok": False, "error": str(e)}
             cur.execute("""SELECT created_at, job, severity, message
                            FROM job_alerts ORDER BY id DESC LIMIT 5""")
             recent_alerts = [
@@ -591,6 +597,7 @@ def health():
             "mandi_prices": {"latest_arrival_date": latest and latest.isoformat(), "rows": total},
             "futures_prices": {"latest_trade_date": f_latest and f_latest.isoformat(), "rows": f_total},
             "coverage": coverage,
+            "continuity": continuity,
             "recent_alerts": recent_alerts,
         }
     except Exception as e:  # pragma: no cover - surfaced for ops

@@ -196,3 +196,59 @@ def record_field_population(conn: psycopg.Connection) -> dict:
              p["with_direction"], p["with_bucket"], p["all_four"],
              p["all_four_share"] or 0))
     return p
+
+
+def continuity_indicator(conn: psycopg.Connection, detail: bool = True) -> dict:
+    """OKR-3 / REQ-09: the top-200 series against the 24-of-26-month bar.
+
+    Reads the matview the daily job refreshes, never the raw view: the health
+    read is polled every 15 minutes and the view aggregates the whole store.
+    `unclassed_gap_days` is the residue — missing days inside the top-200
+    series that only the ledger's conservative default classed, shown as a
+    number (zero when none) instead of being hidden. `detail=False` drops the
+    per-series `worst` list for public reads (GET /admin/health returns
+    aggregates only, AGENTS §6.5).
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT count(*), count(*) FILTER (WHERE meets_continuity_slo),
+                      coalesce(max(months_in_window), 26),
+                      coalesce(max(months_required), 24)
+                 FROM market_intel.continuity_sli_top200""")
+        series, passing, months_window, months_required = cur.fetchone()
+        cur.execute(
+            """SELECT coalesce(sum(g.gap_days), 0)
+                 FROM market_intel.calendar_gaps g
+                 JOIN market_intel.continuity_sli_top200 s
+                   ON s.state_name = g.state_name
+                  AND s.district_name = g.district_name
+                  AND s.market_name = g.market_name
+                  AND s.commodity_name = g.commodity_name
+                WHERE g.evidence = 'no_request_evidence'""")
+        (unclassed,) = cur.fetchone()
+        worst = []
+        if detail:
+            cur.execute(
+                """SELECT commodity_name, market_name, months_present,
+                          months_spanned
+                     FROM market_intel.continuity_sli_top200
+                    WHERE NOT meets_continuity_slo
+                    ORDER BY months_present, months_spanned DESC
+                    LIMIT 5""")
+            worst = [
+                {"commodity": c, "market": m, "months_present": p,
+                 "months_spanned": s}
+                for c, m, p, s in cur.fetchall()
+            ]
+    passing = passing or 0
+    result = {
+        "series": series or 0,
+        "passing": passing,
+        "sli": round(passing / series, 4) if series else 0.0,
+        "months_window": int(months_window),
+        "months_required": int(months_required),
+        "unclassed_gap_days": int(unclassed),
+    }
+    if detail:
+        result["worst"] = worst
+    return result
