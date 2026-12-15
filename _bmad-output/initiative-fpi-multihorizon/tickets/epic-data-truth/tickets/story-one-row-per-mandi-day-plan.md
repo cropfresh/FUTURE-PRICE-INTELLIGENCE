@@ -3,7 +3,7 @@ title: 'One price row per business key, every market spelling resolved, provenan
 type: feature
 ticket: '2'
 created: '2026-12-14'
-status: done
+status: built
 baseline_revision: '0b33c75'
 route: full
 route_source: auto

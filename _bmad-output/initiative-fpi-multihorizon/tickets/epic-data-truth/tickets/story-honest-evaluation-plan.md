@@ -1,9 +1,9 @@
 ---
 title: 'Every scored forecast carries its error, bias, direction and bucket'
 type: feature
-ticket: '1.1'
+ticket: '1'
 created: '2026-12-14'
-status: reviewed
+status: built
 baseline_revision: '0b33c75'
 route: full
 route_source: auto

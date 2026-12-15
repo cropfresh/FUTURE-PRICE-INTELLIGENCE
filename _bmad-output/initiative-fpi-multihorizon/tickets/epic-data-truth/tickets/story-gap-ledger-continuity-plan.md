@@ -1,7 +1,7 @@
 ---
 title: 'Every missing day is a classed gap and the continuity indicator reports the top-200'
 type: feature
-ticket: '1.3'
+ticket: '3'
 created: '2026-12-15'
 status: built
 baseline_revision: '51b1f8d'
