@@ -5,7 +5,8 @@
 **Version:** 1.0
 **Date:** 2026-11-19
 **STATUS:** APPROVED - implemented (see 05-TICKET-FPI-001.md, STATUS: IN PROGRESS; FPI-003 hosting/alerting changes below, 07-TICKET-FPI-003.md)
-**LAST UPDATED:** 2026-11-25
+**LAST UPDATED:** 2026-12-16
+**STATUS EVIDENCE:** 2026-12-16 — §3 records the one-database/one-training-window data scope rule; live psql on 127.0.0.1:5433/market_intel: mandi_prices min arrival_date 2020-01-01, max 2026-12-16, 31,861,955 rows.
 **STATUS EVIDENCE:** 2026-12-10 — compose defines six services (`db`, `redis`, `minio`, `api`, `scheduler`, `dashboard`), all `restart: unless-stopped`; the scheduler runs `scripts/scheduler.py` from the API image at 22:00 IST (`FPI_RUN_HOUR_IST`; moved from 06:30 because data.gov.in resets its snapshot at ~08:30 IST and only holds the current day); failures/alerts flow to `job_alerts` and `GET /admin/health` (`coverage`, `recent_alerts`); `scripts/backup.sh` does pg_dump → gzip with 14-dump retention. Verified in `docker-compose.yml` + FPI-003 tests.
 
 ---
@@ -56,6 +57,8 @@ Single service exposing the module (see `04-API-CONTRACT.md`). When the main Cro
 Reads only from the API. Pages: price history + current prices, forecast with confidence bands, futures strip, data-freshness labels. Mobile-first for farmer-facing views.
 
 ## 3. Data flow (forecast lifecycle)
+
+**Data scope (2026-12-16):** all data and all model training use only the permanent CropFresh database — `postgres://cropfresh@127.0.0.1:5433/market_intel` on the `pgdata/` cluster — which holds the full 2020–2026 archive (2020-01-01 to today; 31,861,955 `mandi_prices` rows, max `arrival_date` 2026-12-16). Never read from or train on any other database, seed, fixture or external source; train on this database only (AGENTS.md §6 rule 7).
 
 1. 06:00 IST — `mandi-daily` ingests yesterday's reported prices.
 2. 22:00 IST — `forecast-daily` ingests the finished day and regenerates forecasts up to +30 days; stores with CI + accuracy. **FPI-003:** forecasts may fall (no non-decreasing clamp); only pairs with a held-out backtest MAPE ≤ `GATE_MAPE` (12%) are generated — `run_daily` skips untested pairs unless `FPI_SERVE_UNGATED=1`.

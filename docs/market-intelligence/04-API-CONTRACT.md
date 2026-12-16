@@ -5,7 +5,8 @@
 **Version:** 1.0 (FastAPI, auto OpenAPI at `/docs`)
 **Date:** 2026-11-20
 **STATUS:** APPROVED - implemented (FPI-002 Phases A–C; see 06-TICKET-FPI-002.md; FPI-003 health/alerts + configurable CORS below)
-**LAST UPDATED:** 2026-11-26
+**LAST UPDATED:** 2026-12-15
+**STATUS EVIDENCE:** 2026-12-15 (story 1.4) — `GET /admin/health` now also serves `reconciliation` (the latest `market_intel.reconciliation_log` row: canonical count, per-store count/difference/`reconciled`), read from the ledger instead of a per-request `count(*)` on the 31.8M-row store (REQ-08); farmer-facing connections open via `connect(canonical_only=True)` and a read that would resolve to the legacy `public.mandi_prices` fails with 503 `LEGACY_READ_REFUSED` (REQ-10) — covered by `tests/test_market_api.py` (16 passed). Details in the payload section below.
 **STATUS EVIDENCE:** 2026-11-26 — crop-view §1.9: `data_currency` is selection-scoped (`latest_arrival`/`stale`/`days_behind` judged on the state/district/radius in view, plus `commodity_latest_arrival` global max) and empty views carry a truthful `notice` (feed-gap date) instead of a bare "No reportable mandis" — Tomato/Karnataka regression pinned in `tests/test_crop_view.py::TestCropViewHappyPath::test_stale_scope_and_empty_notice` (16/16 OK).
 **STATUS EVIDENCE:** 2026-11-25 — `/admin/health` now returns `db.coverage` (days_behind, max_gap_days, duplicate_mandi_names) and `db.recent_alerts` (last 5 `job_alerts` rows) — `services/forecast/app/main.py` + `app/health.py`, covered by `tests/test_phase_b.py::TestDataHealth` (OK). CORS origins come from `CORS_ORIGINS` (comma-separated; default `localhost:3100`/`127.0.0.1:3100`) — `services/forecast/app/config.py`.
 **STATUS EVIDENCE:** 2026-11-21 — error shapes verified against the live API (`docker compose` stack on :8000): 422 returns `{"detail":[{...}]}` for days>30; unknown commodity returns 404 `{"detail":"NOT_FOUND: no mandi prices for commodity 'Nope'"}`. E2E: 16/16 checks pass in `services/dashboard/e2e-crop-view.mjs` (390px and 1280px). Admin token auth evidence (2026-11-20): 6/6 tests pass in `services/forecast/tests/test_admin_auth.py` (`unittest -v`, exit 0); all mutating `/admin/*` endpoints require `X-Admin-Token` matching `ADMIN_API_TOKEN`; missing/invalid → 401; unset token env → 503 (fail closed); `/admin/health` stays public.
@@ -171,8 +172,13 @@ All mutating `/admin/*` endpoints require **admin token authentication**:
   `ADMIN_UNCONFIGURED` — the endpoints fail closed, never open.
 - `GET /admin/health` remains public: it returns only aggregate counts,
   latest dates, coverage quality (`days_behind`, `max_gap_days`,
-  `duplicate_mandi_names` — FPI-003) and the last 5 `job_alerts` rows; no
-  secrets, no token material.
+  `duplicate_mandi_names` — FPI-003), the latest store-reconciliation report
+  (`reconciliation`: canonical count, per-store count/difference/`reconciled`,
+  read from `market_intel.reconciliation_log` — never a per-request
+  `count(*)` — REQ-08) and the last 5 `job_alerts` rows; no secrets, no token
+  material. `continuity` and `reconciliation` both carry `ok`: `true` on a
+  successful read, `{"ok": false, "error": ...}` when that read failed
+  (`reconciliation` is `null` before the first recorded run).
 
 Endpoints:
 
@@ -181,7 +187,7 @@ Endpoints:
 - `POST /admin/forecast/run` — trigger the daily forecast run (`engine.run_daily`) — **auth required**
 - `POST /admin/amic/bulletin?published_period=&crops_covered=` — upload AMIC PDF (multipart; `crops_covered` comma-separated). Stores the file (local disk via `AMIC_STORAGE_DIR`, MinIO/S3 swap-in later keeps the same `s3_key`) and the metadata row in `amic_bulletins`. Returns `{ "bulletin_id", "s3_key", "published_period", "crops_covered", "uploaded_at" }`. — **auth required**
 - `POST /admin/amic/forecast` — manual keying of verified AMIC seasonal forecasts (PDF auto-parsing deferred): body `{ bulletin_id, commodity, mandi, forecasts: [{ forecast_for_date, horizon_days, forecast_price, ci_low?, ci_high?, historical_accuracy? }] }`. The commodity must be in the bulletin's `crops_covered` (else 422); rows land in `price_forecasts` with `model='angrau-amic'` and the bulletin's `published_period` as `model_version`; re-keying the same bulletin/pair/date is idempotent (rows counted in `rows_skipped_duplicate`). — **auth required**
-- `GET /admin/health` — service health, coverage quality + recent `job_alerts` (FPI-003) — **public**
+- `GET /admin/health` — service health, coverage quality, store reconciliation (REQ-08) + recent `job_alerts` (FPI-003) — **public**
 - Browser origins: CORS is configurable via `CORS_ORIGINS` (comma-separated; default `http://localhost:3100,http://127.0.0.1:3100`) — FPI-003.
 
 ## GET /api/v1/market/rates-nearby (FPI-004, 2026-11-26)

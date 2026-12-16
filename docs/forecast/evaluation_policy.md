@@ -1,8 +1,16 @@
 # Evaluation policy
 
 **STATUS:** APPROVED - implemented
-**LAST UPDATED:** 2026-11-25
+**LAST UPDATED:** 2026-12-16
+**STATUS EVIDENCE:** 2026-12-16 — Data scope section added (one-database, 2020–2026 rule per AGENTS.md §6 rule 7); live psql check: mandi_prices 2020-01-01..2026-12-16, 31,861,955 rows.
 **STATUS EVIDENCE:** implemented in `services/forecast/scripts/backtest.py` and `services/forecast/app/forecasting/engine.py`; see backtest_methodology.md for the verified run.
+
+## Data scope
+
+Every evaluation observation and every accuracy claim comes only from the
+permanent CropFresh database (`postgres://cropfresh@127.0.0.1:5433/market_intel`,
+full 2020–2026 archive: 2020-01-01 to the present). Never evaluate or train on
+any other database, seed, fixture or truncated window.
 
 ## Definition
 

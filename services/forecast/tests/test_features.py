@@ -119,6 +119,10 @@ class FeatureStoreTest(unittest.TestCase):
         c.execute("DELETE FROM public.mandi_master WHERE mandi_name LIKE 'ZZTest%'")
         c.execute("DELETE FROM public.district_master WHERE district_name LIKE 'ZZFeatureDistrict%'")
         c.execute("DELETE FROM public.state_master WHERE state_norm LIKE 'zzteststate%'")
+        c.execute("DELETE FROM market_intel.calendar_gaps WHERE commodity_name=%s",
+                  (COMMODITY,))
+        c.execute("DELETE FROM market_intel.msp_series WHERE commodity=%s",
+                  (COMMODITY,))
         # cascades to public.commodity_alias + commodity_mandi_data_quality
         c.execute("DELETE FROM public.commodity_master WHERE commodity_norm LIKE 'zztestcrop%'")
         c.execute("DELETE FROM public.mandi_prices WHERE commodity=%s OR state=%s",
@@ -152,6 +156,27 @@ class FeatureStoreTest(unittest.TestCase):
                                                  matched_on, matched_at)
                    VALUES (%s, %s, %s, %s, %s, 'phase2-test-only', now())""",
                 (mandi, STATE, district, lat, lon))
+        # gap ledger fixture: Jan 4..6 2026 missing from M1's series
+        c.execute("DELETE FROM market_intel.calendar_gaps WHERE commodity_name=%s",
+                  (COMMODITY,))
+        c.execute(
+            """INSERT INTO market_intel.calendar_gaps
+                 (state_name, district_name, market_name, commodity_name,
+                  gap_start, gap_end, gap_days, gap_class, evidence,
+                  feed_days_covered, run_id, computed_at)
+               VALUES (%s, %s, %s, %s, %s, %s, 3, 'ingest_gap',
+                       'phase2-test-only', 0, 'phase2-test-only', now())""",
+            (STATE, D1, M1, COMMODITY, _d(2026, 1, 4), _d(2026, 1, 6)))
+        # MSP fixture: floor 100 INR/qtl covering 2026-01-01..2026-03-31
+        c.execute("DELETE FROM market_intel.msp_series WHERE commodity=%s",
+                  (COMMODITY,))
+        c.execute(
+            """INSERT INTO market_intel.msp_series
+                 (commodity, marketing_year, crop_season, msp_inr_qtl,
+                  effective_from, effective_to, source, ingested_at)
+               VALUES (%s, '2025-26', 'test', 100, %s, %s,
+                       'phase2-test-only', now())""",
+            (COMMODITY, _d(2026, 1, 1), _d(2026, 3, 31)))
 
     @classmethod
     def _rebuild(cls, **kw):
@@ -525,6 +550,105 @@ class FeatureStoreTest(unittest.TestCase):
             float(row["state_ret_7d"]),
             (float(row["state_roll_mean_7d"]) - 209.0) / 209.0, places=6)
         self.assertIsNone(row["state_ret_30d"])  # baseline needs 10 obs
+
+    def test_27_days_to_month_end(self):
+        self.assertEqual(self._row(M1, _d(2026, 1, 1))["days_to_month_end"], 30)
+        self.assertEqual(self._row(M1, _d(2026, 1, 10))["days_to_month_end"], 21)
+        self.assertEqual(self._row(M1, _d(2026, 3, 31))["days_to_month_end"], 0)
+        self.assertEqual(self._row(M1, _d(2026, 4, 1))["days_to_month_end"], 29)
+        self.assertEqual(self._row(M1, _d(2026, 2, 20))["days_to_month_end"], 8)
+
+    def test_28_gap_age_days(self):
+        # gap fixture ends 2026-01-06: age counts from the day after gap_end
+        self.assertIsNone(self._row(M1, _d(2026, 1, 1))["gap_age_days"])
+        self.assertIsNone(self._row(M1, _d(2026, 1, 3))["gap_age_days"])
+        self.assertEqual(self._row(M1, _d(2026, 1, 7))["gap_age_days"], 1)
+        self.assertEqual(self._row(M1, _d(2026, 1, 10))["gap_age_days"], 4)
+        self.assertEqual(self._row(M1, _d(2026, 4, 1))["gap_age_days"],
+                         (_d(2026, 4, 1) - _d(2026, 1, 6)).days)
+        # other series (M2) have no ledger row: NULL, never zero
+        self.assertIsNone(self._row(M2, _d(2026, 2, 10))["gap_age_days"])
+
+    def test_29_future_gap_row_leaks_not(self):
+        before = self._feature_rows(max_date=T_CUT)
+        c = self.conn
+        c.execute(
+            """INSERT INTO market_intel.calendar_gaps
+                 (state_name, district_name, market_name, commodity_name,
+                  gap_start, gap_end, gap_days, gap_class, evidence,
+                  feed_days_covered, run_id, computed_at)
+               VALUES (%s, %s, %s, %s, %s, %s, 1, 'ingest_gap',
+                       'phase2-test-only', 0, 'phase2-test-only-future', now())""",
+            (STATE, D1, M1, COMMODITY, _d(2026, 2, 20), _d(2026, 2, 20)))
+        try:
+            self._rebuild()
+            after = self._feature_rows(max_date=T_CUT)
+            self.assertEqual(before, after)
+        finally:
+            c.execute("DELETE FROM market_intel.calendar_gaps WHERE run_id=%s",
+                      ("phase2-test-only-future",))
+            self._rebuild()
+
+    def test_30_arrivals_presence(self):
+        # fixtures carry no arrivals: flag false and quantity NULL (never zero)
+        rows = self._feature_rows()
+        self.assertTrue(rows)
+        for r in rows:
+            self.assertFalse(r["arrivals_present"])
+            self.assertIsNone(r["arrivals_last"])
+        c = self.conn
+        cid = c.execute("SELECT commodity_id FROM public.commodity_master "
+                        "WHERE commodity_norm = 'zztestcrop'").fetchone()[0]
+        mid = c.execute("SELECT mandi_id FROM public.mandi_master "
+                        "WHERE mandi_name = %s", (M1,)).fetchone()[0]
+        try:
+            # positive case: one observed arrival on 2026-01-02 -> present at T=Jan3
+            p1_agg.run(c, commodity=COMMODITY)
+            c.execute(
+                """UPDATE public.daily_mandi_price_aggregates
+                   SET arrival_quantity = 42
+                   WHERE commodity_id=%s AND mandi_id=%s AND price_date=%s""",
+                (cid, mid, _d(2026, 1, 2)))
+            fbuild.build(c, commodities=[COMMODITY], states=[STATE], log=lambda m: None)
+            got = self._row(M1, _d(2026, 1, 3))
+            self.assertTrue(got["arrivals_present"])
+            self.assertAlmostEqual(float(got["arrivals_last"]), 42.0, places=6)
+            first = self._row(M1, _d(2026, 1, 2))  # T-1 = Jan 1 has no arrival
+            self.assertFalse(first["arrivals_present"])
+            self.assertIsNone(first["arrivals_last"])
+        finally:
+            c.execute(
+                """UPDATE public.daily_mandi_price_aggregates
+                   SET arrival_quantity = NULL
+                   WHERE commodity_id=%s AND mandi_id=%s""", (cid, mid))
+            self._rebuild()
+
+    def test_31_msp_floor_and_ratio(self):
+        # fixture floor 100 INR/qtl covers 2026-01-01..2026-03-31
+        r = self._row(M1, _d(2026, 1, 2))  # prior price Jan 1 = 100
+        self.assertAlmostEqual(float(r["msp_floor_inr_qtl"]), 100.0, places=6)
+        self.assertAlmostEqual(float(r["price_to_msp_ratio"]), 1.0, places=6)
+        first = self._row(M1, _d(2026, 1, 1))  # no prior price: floor yes, ratio NULL
+        self.assertAlmostEqual(float(first["msp_floor_inr_qtl"]), 100.0, places=6)
+        self.assertIsNone(first["price_to_msp_ratio"])
+        r = self._row(M1, _d(2026, 1, 7))  # prior price Jan 3 = 102
+        self.assertAlmostEqual(float(r["msp_floor_inr_qtl"]), 100.0, places=6)
+        self.assertAlmostEqual(float(r["price_to_msp_ratio"]), 1.02, places=6)
+        r = self._row(M2, _d(2026, 3, 5))  # prior price Mar 4 = 231
+        self.assertAlmostEqual(float(r["price_to_msp_ratio"]), 2.31, places=6)
+        # outside the effective window: no floor, no ratio even with a price
+        off = self._row(M1, _d(2026, 4, 1))
+        self.assertIsNone(off["msp_floor_inr_qtl"])
+        self.assertIsNone(off["price_to_msp_ratio"])
+        self.assertIsNotNone(off["last_known_price"])
+        # no ratio without a floor anywhere in the synthetic scope
+        bad = self.conn.execute(
+            """SELECT count(*) FROM features.price_features
+               WHERE commodity_id = (SELECT commodity_id FROM public.commodity_master
+                                     WHERE commodity_norm = 'zztestcrop')
+                 AND price_to_msp_ratio IS NOT NULL AND msp_floor_inr_qtl IS NULL"""
+        ).fetchone()[0]
+        self.assertEqual(bad, 0)
 
 
 class RealDataPipelineTest(unittest.TestCase):

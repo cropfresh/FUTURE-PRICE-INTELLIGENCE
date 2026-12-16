@@ -38,3 +38,5 @@ pgdata-globals.sql
 logs/
 backups/
 services/dashboard/e2e-market-*.png
+# training/gap-ledger run state and logs (local scratch)
+.fpi-scratch/

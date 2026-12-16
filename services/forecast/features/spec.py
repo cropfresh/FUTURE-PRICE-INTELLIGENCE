@@ -223,6 +223,14 @@ def _seasonality():
         _g("woy", "seasonality", "smallint", "ISO week of year of T.", _T, "always computed"),
         _g("month", "seasonality", "smallint", "Month of T (1-12).", _T, "always computed"),
         _g("quarter", "seasonality", "smallint", "Quarter of T (1-4).", _T, "always computed"),
+        _g("days_to_month_end", "seasonality", "smallint",
+           "Days from T to the last day of T's calendar month (0 on the last day).",
+           _T, "always computed"),
+        _g("gap_age_days", "seasonality", "integer",
+           "Days since the end of the series' most recent gap in "
+           "market_intel.calendar_gaps whose gap_end < T (same commodity and mandi; "
+           "gap series matched on normalized state/district/market/commodity names).",
+           "T-1", "NULL when the gap ledger holds no gap for the series ending before T"),
         _g("fin_year", "seasonality", "smallint",
            "Indian financial year of T (starts April): FY start calendar year.", _T, "always computed"),
         _g("fin_month", "seasonality", "smallint",
@@ -298,6 +306,10 @@ def _arrivals():
            "TRUE when zero observed arrivals rows fall in [T-7d, T-1] "
            "(also TRUE while the feed carries no arrivals at all): missingness "
            "is explicit, never fabricated.", "T-1", "always computed"),
+        _g("arrivals_present", "arrivals", "boolean",
+           "TRUE when an arrival quantity was observed at T-1 (the same "
+           "observation as arrivals_last); FALSE means missing, never zero.",
+           "T-1", "always computed"),
     ]
 
 
@@ -375,11 +387,24 @@ def _market_structure():
     ]
 
 
+def _policy():
+    return [
+        _g("msp_floor_inr_qtl", "policy", "numeric",
+           "Minimum support price (INR/quintal) of the market_intel.msp_series "
+           "row whose commodity name matches the row's commodity (case-insensitive) "
+           "and whose effective_from..effective_to covers T.", _T,
+           "NULL when no MSP series matches the commodity or covers T; never substituted"),
+        _g("price_to_msp_ratio", "policy", "numeric",
+           "last_known_price (T-1) / msp_floor_inr_qtl.", "T-1",
+           "NULL when last_known_price or the covering MSP floor is NULL"),
+    ]
+
+
 FEATURE_SPECS = _price_history() + _state_pooled() + _seasonality() + _arrivals() \
-    + _weather() + _location() + _market_structure()
+    + _weather() + _location() + _market_structure() + _policy()
 
 FEATURE_GROUPS = ("price_history", "state_pooled", "seasonality", "arrivals",
-                  "weather", "location", "market_structure")
+                  "weather", "location", "market_structure", "policy")
 
 # Key columns are part of the table but not features.
 KEY_COLUMNS = ("commodity_id", "state_id", "district_id", "mandi_id", "price_date",

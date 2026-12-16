@@ -73,7 +73,7 @@ context:
 - [x] `services/forecast/lab/coverage_audit.py` -- `continuity_sli()` reads the matview instead of carrying private SQL -- single source of truth.
 - [x] `services/forecast/tests/test_phase2_canonicalization.py` -- pure-logic 5-day-hole test (five classed days, each covered exactly once) + DB tests: indicator frame, duplicate-ledger refusal, NULL-class refusal -- REQ-07 table rows 1-4.
 - [x] `docs/forecast/live_monitoring.md`, `PLAN.md` -- indicator definition + status/evidence per Rule 15.
-- [ ] HITL gate: run `phase2_build.py --gaps` dry run (done at closeout: `gaps.refresh` in `force_rollback`, 442.5 s, rolled back to 0 rows), then ask the person to approve the live rebuild (~8.4M rows; dry run holds) -- PRD risk line: rebuild blocked on write approval.
+- [x] HITL gate: run `phase2_build.py --gaps` dry run (done at closeout: `gaps.refresh` in `force_rollback`, 442.5 s, rolled back to 0 rows), then ask the person to approve the live rebuild (~8.4M rows; dry run holds) -- **APPROVED and applied 2026-12-16** (user: "apply gap ledger"; job exit 0): 8,384,558 runs / 57,814,803 gap-days (8,328,891 upstream + 55,667 ingest), `calendar_gaps` populated, `unclassed_gap_days` 308 on the top-200 frame.
 
 **Acceptance Criteria:**
 - REQ-07: WHEN a series has a 5-day hole, the system shall expose five classed gap-day rows, one per calendar day.
@@ -104,7 +104,8 @@ context:
 - The refresh runs as a plain `cur.execute` on the autocommit connection (`app.db.connect`), so `CONCURRENTLY` is legal; a failed refresh or report lands in `job_alerts` and the daily output still carries `continuity` (error dict on failure).
 - `lab/coverage_audit.py::continuity_sli` now reads the matview and keeps its output keys; its two private scans are gone.
 - Tests: `test_five_day_hole_records_every_day_once` (five classed day-records, none twice), `test_ledger_uniqueness_refuses_a_duplicate_record` (a second build cannot duplicate), `test_ledger_refuses_a_gap_without_a_class` (no third class), `test_continuity_indicator_reports_the_top_200_frame` (denominator, bar, residue) — 8 passed with the classifier tests.
-- Dry run of the ledger rebuild (`gaps.refresh` inside `force_rollback`, 2026-12-15): 8,399,520 records / 57,720,832 gap-days (8,332,119 upstream + 67,401 ingest-side records / 293,817 ingest days), 577.1 s, rolled back to 0 rows. The live rebuild stays gated on the bulk-write approval. Closeout re-run 2026-12-15: same counts, 442.5 s, rolled back to 0 rows.
+- Dry run of the ledger rebuild (`gaps.refresh` inside `force_rollback`, 2026-12-15): 8,399,520 records / 57,720,832 gap-days (8,332,119 upstream + 67,401 ingest-side records / 293,817 ingest days), 577.1 s, rolled back to 0 rows. Closeout re-run 2026-12-15: same counts, 442.5 s, rolled back to 0 rows.
+- **Live apply 2026-12-16** (user approved: "apply gap ledger"): `cd services/forecast && .venv/bin/python scripts/phase2_build.py --gaps` on `127.0.0.1:5433/market_intel` → `gaps: 8384558 gap runs over 57814803 series-days (8328891 upstream, 55667 ingest)`, rc=0. Verified after: `calendar_gaps` 8,384,558 rows / 57,814,803 gap-days, span 2020-01-02…2026-12-15; 8,328,891 `upstream_gap` (57,508,228 days) + 55,667 `ingest_gap` (306,575 days); continuity frame series 200, passing 1, window 26, required 24, `unclassed_gap_days` 308.
 
 ## Plan Change Log
 

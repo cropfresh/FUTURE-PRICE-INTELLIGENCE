@@ -127,68 +127,190 @@ def backtest_series(dates, prices, folds):
     return best, summary[best], summary, folds_used, n, holdout_mape, naive_mape
 
 
+def _store(cur, c: str, m: str, result) -> bool:
+    """Write one pair's result; returns True when it passes the holdout gate."""
+    best, mape, summary, folds_used, n, holdout_mape, naive_mape = result
+    cur.execute(
+        """INSERT INTO model_selection
+               (commodity, mandi, best_model, mape, holdout_mape,
+                naive_mape, per_model, folds, n_obs)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+           ON CONFLICT (commodity, mandi) DO UPDATE SET
+             best_model = EXCLUDED.best_model, mape = EXCLUDED.mape,
+             holdout_mape = EXCLUDED.holdout_mape,
+             naive_mape = EXCLUDED.naive_mape,
+             per_model = EXCLUDED.per_model, folds = EXCLUDED.folds,
+             n_obs = EXCLUDED.n_obs, tested_at = now()""",
+        (c, m, best, round(mape, 6),
+         None if holdout_mape is None else round(holdout_mape, 6),
+         None if naive_mape is None else round(naive_mape, 6),
+         json.dumps({k: round(v, 6) for k, v in summary.items()}),
+         folds_used, n),
+    )
+    # Model registry entry (validation mape = selection folds,
+    # test mape = held-out last fold; statuses per evaluation policy).
+    reg_status = ("validated" if holdout_mape is not None
+                  and naive_mape is not None
+                  and holdout_mape < naive_mape else "experimental")
+    cur.execute(
+        """INSERT INTO model_registry
+               (model_name, model_version, training_period, validation_period,
+                test_period, hyperparameters, features, mape, naive_mape, status)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+           ON CONFLICT (model_name, model_version) DO UPDATE SET
+             mape = EXCLUDED.mape, naive_mape = EXCLUDED.naive_mape,
+             status = EXCLUDED.status, training_period = EXCLUDED.training_period,
+             validation_period = EXCLUDED.validation_period,
+             test_period = EXCLUDED.test_period""",
+        (best, "backtested-1",
+         None, None, None, "{}", json.dumps(["lags", "calendar"]),
+         round(mape, 6),
+         None if naive_mape is None else round(naive_mape, 6),
+         reg_status),
+    )
+    return holdout_mape is not None and holdout_mape <= GATE_MAPE
+
+
+def _backtest_pair(cur, c: str, m: str, folds: int):
+    from app.forecasting.series import load_daily_series
+    dates, prices_list, _ = load_daily_series(cur, c, m)
+    rows = list(zip(dates, prices_list))
+    if len(rows) < MIN_TRAIN + HORIZON:
+        return None
+    return backtest_series([r[0] for r in rows],
+                           np.array([r[1] for r in rows]), folds)
+
+
 def run(commodity: str | None, top: int, folds: int, recent_days: int | None = None) -> dict:
     from app.forecasting.selection import top_pairs as select_pairs
     with connect() as conn, conn.cursor() as cur:
         pairs = select_pairs(cur, top, commodity=commodity,
                              recent_days=recent_days)
         tested = no_history = gate_passing = 0
-        from app.forecasting.series import load_daily_series
         for c, m, n_obs in pairs:
-            dates, prices_list, _ = load_daily_series(cur, c, m)
-            rows = list(zip(dates, prices_list))
-            if len(rows) < MIN_TRAIN + HORIZON:
-                no_history += 1
-                continue
-            result = backtest_series([r[0] for r in rows],
-                                     np.array([r[1] for r in rows]), folds)
+            result = _backtest_pair(cur, c, m, folds)
             if result is None:
                 no_history += 1
                 continue
-            best, mape, summary, folds_used, n, holdout_mape, naive_mape = result
-            cur.execute(
-                """INSERT INTO model_selection
-                       (commodity, mandi, best_model, mape, holdout_mape,
-                        naive_mape, per_model, folds, n_obs)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                   ON CONFLICT (commodity, mandi) DO UPDATE SET
-                     best_model = EXCLUDED.best_model, mape = EXCLUDED.mape,
-                     holdout_mape = EXCLUDED.holdout_mape,
-                     naive_mape = EXCLUDED.naive_mape,
-                     per_model = EXCLUDED.per_model, folds = EXCLUDED.folds,
-                     n_obs = EXCLUDED.n_obs, tested_at = now()""",
-                (c, m, best, round(mape, 6),
-                 None if holdout_mape is None else round(holdout_mape, 6),
-                 None if naive_mape is None else round(naive_mape, 6),
-                 json.dumps({k: round(v, 6) for k, v in summary.items()}),
-                 folds_used, n),
-            )
-            # Model registry entry (validation mape = selection folds,
-            # test mape = held-out last fold; statuses per evaluation policy).
-            reg_status = ("validated" if holdout_mape is not None
-                          and naive_mape is not None
-                          and holdout_mape < naive_mape else "experimental")
-            cur.execute(
-                """INSERT INTO model_registry
-                       (model_name, model_version, training_period, validation_period,
-                        test_period, hyperparameters, features, mape, naive_mape, status)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                   ON CONFLICT (model_name, model_version) DO UPDATE SET
-                     mape = EXCLUDED.mape, naive_mape = EXCLUDED.naive_mape,
-                     status = EXCLUDED.status, training_period = EXCLUDED.training_period,
-                     validation_period = EXCLUDED.validation_period,
-                     test_period = EXCLUDED.test_period""",
-                (best, "backtested-1",
-                 None, None, None, "{}", json.dumps(["lags", "calendar"]),
-                 round(mape, 6),
-                 None if naive_mape is None else round(naive_mape, 6),
-                 reg_status),
-            )
-            tested += 1
-            if holdout_mape is not None and holdout_mape <= GATE_MAPE:
+            if _store(cur, c, m, result):
                 gate_passing += 1
+            tested += 1
     return {"pairs_considered": len(pairs), "series_tested": tested,
             "series_skipped": no_history, "gate_passing": gate_passing}
+
+
+_WORKER_CONN = None
+
+
+def _init_worker():
+    global _WORKER_CONN
+    _WORKER_CONN = connect()
+
+
+def _worker(task):
+    """Backtest + store one pair. Returns 0 skipped, 1 gated, 2 tested."""
+    c, m, folds = task
+    global _WORKER_CONN
+    last_err = None
+    for _attempt in range(3):
+        try:
+            if _WORKER_CONN is None:
+                _WORKER_CONN = connect()
+            with _WORKER_CONN.cursor() as cur:
+                result = _backtest_pair(cur, c, m, folds)
+                if result is None:
+                    return 0
+                gated = _store(cur, c, m, result)
+            if not _WORKER_CONN.autocommit:
+                _WORKER_CONN.commit()
+            return 1 if gated else 2
+        except Exception as exc:  # retry with a fresh connection
+            last_err = exc
+            try:
+                if _WORKER_CONN is not None:
+                    _WORKER_CONN.close()
+            except Exception:
+                pass
+            _WORKER_CONN = connect()
+    raise RuntimeError(f"pair {c!r} / {m!r} failed after retries: {last_err}")
+
+
+def _load_state(path: str | None) -> dict | None:
+    if not path or not os.path.exists(path):
+        return None
+    with open(path) as fh:
+        return json.load(fh)
+
+
+def _save_state(path: str | None, state: dict):
+    if not path:
+        return
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(state, fh, indent=2)
+    os.replace(tmp, path)
+
+
+def run_all(commodity: str | None, top: int, folds: int, workers: int,
+            state_path: str | None) -> dict:
+    """Parallel, resumable backtest over all selected pairs.
+
+    State file records the run start timestamp; on resume, pairs already
+    written to model_selection since then are skipped."""
+    import multiprocessing as mp
+    from app.forecasting.selection import top_pairs as select_pairs
+    state = _load_state(state_path)
+    with connect() as conn, conn.cursor() as cur:
+        pairs = select_pairs(cur, top, commodity=commodity)
+        if state and state.get("started_at"):
+            cur.execute(
+                """SELECT commodity, mandi FROM model_selection
+                    WHERE tested_at >= %s""",
+                (state["started_at"],),
+            )
+            done = {(r[0], r[1]) for r in cur.fetchall()}
+            tasks = [(c, m, folds) for c, m, _ in pairs
+                     if (c, m) not in done]
+        else:
+            cur.execute("SELECT now()::text")
+            started_at = cur.fetchone()[0]
+            state = {"started_at": started_at, "pairs_total": len(pairs),
+                     "done": 0, "tested": 0, "gated": 0, "skipped": 0}
+            _save_state(state_path, state)
+            tasks = [(c, m, folds) for c, m, _ in pairs]
+    if state and "pairs_total" in state:
+        already = state.get("done", 0)
+    else:
+        already = 0
+    print(f"training {len(tasks)} pairs with {workers} workers "
+          f"(started_at={state['started_at']}, already_done={already})",
+          flush=True)
+    tested = state.get("tested", 0)
+    gated = state.get("gated", 0)
+    skipped = state.get("skipped", 0)
+    done_n = state.get("done", 0)
+    with mp.Pool(workers, initializer=_init_worker) as pool:
+        for i, code in enumerate(
+                pool.imap_unordered(_worker, tasks, chunksize=4), 1):
+            done_n += 1
+            if code == 0:
+                skipped += 1
+            elif code == 1:
+                tested += 1
+                gated += 1
+            else:
+                tested += 1
+            if i % 200 == 0 or i == len(tasks):
+                state.update({"done": done_n, "tested": tested,
+                              "gated": gated, "skipped": skipped})
+                _save_state(state_path, state)
+                print(f"{done_n}/{state['pairs_total']} tested={tested} "
+                      f"gated={gated} skipped={skipped}", flush=True)
+    state.update({"done": done_n, "tested": tested, "gated": gated,
+                  "skipped": skipped})
+    _save_state(state_path, state)
+    return {"pairs_considered": state["pairs_total"], "series_tested": tested,
+            "series_skipped": skipped, "gate_passing": gated}
 
 
 if __name__ == "__main__":
@@ -198,6 +320,14 @@ if __name__ == "__main__":
     ap.add_argument("--folds", type=int, default=4)
     ap.add_argument("--recent-days", type=int, default=None,
                     help="rank pairs by arrivals in the last N days (matches the daily job's serving set)")
+    ap.add_argument("--workers", type=int, default=1,
+                    help="parallel worker processes (>1 enables resumable --state-file mode)")
+    ap.add_argument("--state-file", default="/tmp/fpi_train_all_state.json",
+                    help="resume/progress state for --workers > 1")
     args = ap.parse_args()
     print(f"DB_URL set: {bool(DATABASE_URL)}")
-    print(run(args.commodity, args.top, args.folds, recent_days=args.recent_days))
+    if args.workers > 1:
+        print(run_all(args.commodity, args.top, args.folds, args.workers,
+                      args.state_file))
+    else:
+        print(run(args.commodity, args.top, args.folds, recent_days=args.recent_days))

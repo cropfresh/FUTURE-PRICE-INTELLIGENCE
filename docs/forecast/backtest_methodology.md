@@ -1,7 +1,8 @@
 # Backtest methodology
 
 **STATUS:** APPROVED - implemented
-**LAST UPDATED:** 2026-11-25
+**LAST UPDATED:** 2026-12-16
+**STATUS EVIDENCE:** 2026-12-16 — series data-source sentence added (permanent CropFresh database only, 2020–2026, per AGENTS.md §6 rule 7); live psql check: mandi_prices 2020-01-01..2026-12-16, 31,861,955 rows.
 **STATUS EVIDENCE:** `services/forecast/scripts/backtest.py` + `services/forecast/scripts/backtest_horizons.py`; verified run 2026-11-25 (see PLAN.md §accuracy).
 
 ## The series being forecast
@@ -9,6 +10,10 @@
 One price per (commodity, market, date), loaded through
 `app/forecasting/series.py` — the **same** loader the serving engine uses, so
 the backtested series and the served series are identical by construction.
+The series is loaded only from the permanent CropFresh database
+(`postgres://cropfresh@127.0.0.1:5433/market_intel`, full 2020–2026 archive:
+2020-01-01 to the present) — never from any other database, seed, fixture or
+truncated window.
 
 Aggregation rule for multiple rows on the same mandi-day:
 
@@ -81,6 +86,10 @@ and default to serving only VALIDATED rows (`validated_price_forecasts` view).
 cd services/forecast
 .venv/bin/python scripts/backtest.py --top 500          # all pairs, 7-day gate
 .venv/bin/python scripts/backtest_horizons.py           # 1/3/7/14/30-day detail
+# full 2020-2026 archive, parallel + resumable (skips pairs already written
+# to model_selection since the state file's started_at on a restart)
+OMP_NUM_THREADS=1 .venv/bin/python scripts/backtest.py --top 999999 --folds 4 \
+  --workers 10 --state-file /tmp/fpi_train_all_state.json
 psql "$DATABASE_URL" -c "select * from model_selection order by tested_at desc"
 ```
 

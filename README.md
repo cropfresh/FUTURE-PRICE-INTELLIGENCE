@@ -44,9 +44,17 @@ curl http://localhost:8000/health
 
 API docs: http://localhost:8000/docs · Dashboard: http://localhost:3100
 
-**Database:** everything (API, scheduler, tests, scripts) uses the permanent database
+**Database (non-negotiable — AGENTS.md §0):** everything (API, scheduler, tests, backtests, training, scripts) uses the permanent database
 `postgres://cropfresh@127.0.0.1:5433/market_intel` — the compose db on the durable `pgdata/`
 cluster. The old temporary `/tmp` Postgres cluster was removed 2026-11-26; never read from it.
+This database holds the full 2020–2026 archive (2020-01-01 up to today; 31,861,955 `mandi_prices` rows, max `arrival_date` 2026-12-16, checked 2026-12-16) and is the only data source for training: never use any other database, seed, fixture, sample, mock, synthetic, truncated or external source for reads, builds, evaluation or training, and never train on a truncated window (AGENTS.md §0 and §6 rule 7).
+
+Preflight before any data work — confirm the output starts with `market_intel|2020-01-01|`:
+
+```bash
+psql "postgres://cropfresh@127.0.0.1:5433/market_intel" -Atc "select current_database(), min(arrival_date), max(arrival_date), count(*) from market_intel.mandi_prices"
+# market_intel|2020-01-01|2026-12-16|31861955
+```
 
 ## Run tests
 

@@ -5,7 +5,9 @@
 **Version:** 1.0
 **Date:** 2026-11-19
 **STATUS:** APPROVED - implemented (FPI-002 Phases A–B; FPI-003 held-out gate columns + `job_alerts`, see 07-TICKET-FPI-003.md; Phase 2 `features` schema, see 1.11)
-**LAST UPDATED:** 2026-12-05
+**LAST UPDATED:** 2026-12-16
+**STATUS EVIDENCE:** 2026-12-16 — §1 records the one-database/one-training-window data source rule; live psql: mandi_prices min arrival_date 2020-01-01, max 2026-12-16, 31,861,955 rows.
+**STATUS EVIDENCE:** 2026-12-15 — `db/migrations/032_reconciliation_log.up.sql` applied on the dev cluster: `market_intel.reconciliation_log` exists (one row per `reconcile.report()` run; canonical count + per-store count/difference/`reconciled`), re-apply is a no-op (`IF NOT EXISTS`); see story 1.4.
 **STATUS EVIDENCE:** 2026-12-05 — deployment-dump audit: the live `pgdata/` cluster (8,630,604 `mandi_prices` rows at dump time, max `2026-11-25`, plain PostgreSQL 18; the first daily ingest then brought it to 8,637,247 rows, max `2026-12-05` — PLAN §17) is public-only — no Phase 1 masters, no `features`/`backtests` schemas, no TimescaleDB extension. The cloud guide applies `009`–`012` and rebuilds Phase 1 after restore (guide §7.4); verified on the restored copy (8,238,442 aggregates). `012_forecast_accuracy.sql` adds the live-accuracy unique index and the `backtests.v_forecast_*` views (§1.4). Fresh-install migration fixed: `db/init/010_phase2_feature_pipeline.sql` now drops the v1 `features.dim_*` layout (created earlier in the same run by `008_feature_store.sql`) before creating v2, so `features.mandi_neighbours` references `public.mandi_master` (verified on a scratch PostgreSQL 18.7 cluster: all `db/init/*.sql` applied cleanly, `\d features.mandi_neighbours` shows `mandi_neighbours_mandi_id_fkey → mandi_master`; full suite `Ran 160 tests — OK`).
 **STATUS EVIDENCE:** 2026-11-26 — `db/init/008_feature_store.sql` applied to the live dev DB (twice, idempotent); `features.price_features` is a Timescale hypertable; `tests/test_features.py` 20/20 OK incl. the leakage perturbation test; full suite 86 tests OK.
 **STATUS EVIDENCE:** 2026-11-25 — `db/init/003_recommendation_quality.sql` defines `model_selection.holdout_mape` / `naive_mape`; `db/init/004_gate_holdout.sql` (idempotent ALTER) and `005_job_alerts.sql` applied to a clean Postgres 18 and verified by the FPI-003 tests (`tests/test_phase_b.py::TestDataHealth` etc.).
@@ -13,6 +15,8 @@
 ---
 
 ## 1. Tables (PostgreSQL + TimescaleDB)
+
+**Data source rule (2026-12-16):** all tables are populated only from the permanent CropFresh database — `postgres://cropfresh@127.0.0.1:5433/market_intel` on the `pgdata/` cluster — which holds the full 2020–2026 archive (2020-01-01 to today; 31,861,955 `mandi_prices` rows, max `arrival_date` 2026-12-16). Never read from or train on any other database, seed, fixture or external source; training uses this database only.
 
 ### 1.1 `mandi_prices` (hypertable)
 Historical + current reported mandi prices from data.gov.in.
@@ -233,6 +237,7 @@ Canonical names are enforced on write and auditable afterwards: one spelling per
 | `market_intel.name_rewrite_log` | rewritten row × column | pre-image of every 017 rewrite; `017_*.down.sql` restores from it |
 | `market_intel.name_quarantine` | unseen (kind, raw name) | the write trigger registers variants it cannot map instead of renaming them silently |
 | `market_intel.hygiene_runs` | one row per build | step, status, counts (lineage for `scripts/phase2_build.py`) |
+| `market_intel.reconciliation_log` | one row per `reconcile.report()` run | canonical row count + per-store `{rows, canonical_rows, difference, reconciled}` for the dq-mart, the aggregate store and the gap ledger; `all_reconciled`; read by `/admin/health` as `reconciliation` and written by the daily job (story 1.4, `032_reconciliation_log`) |
 
 Write path: `market_intel.trg_fpi_normalize_prices` (BEFORE INSERT OR UPDATE on `market_intel.mandi_prices`) maps `commodity_name`/`state_name` through `public.fpi_canonical_commodity`/`fpi_canonical_state`, turns `arrivals_tonnes` 0 into NULL, and registers unseen spellings. A CHECK constraint (`ck_mandi_prices_arrivals_positive`) keeps `arrivals_tonnes` NULL or positive. `scripts/daily_collect.py` and `app/ingestion/datagov.py` apply the same rules in Python (`app/phase1/normalize.py`), loading the alias map once per run.
 

@@ -49,3 +49,16 @@ hitl = false
 risk = "medium"
 references = ["_bmad-output/initiative-fpi-multihorizon/api-contract.md", "services/forecast/app/market.py", "docs/forecast/live_monitoring.md"]
 refine = false
+
+[[entry]]
+id = 5
+type = "story"
+title = "The aggregate store and gap ledger rebuild from the canonical price store in one gated write"
+description = "The aggregate store is fed from the canonical price store instead of the legacy table, and daily_mandi_price_aggregates plus calendar_gaps are rebuilt from the canonical store in one approved bulk write so every store reconciles with difference 0."
+verify = "reconcile.report() returns all_reconciled true with difference 0 for the aggregate store and the gap ledger, and a re-run of the ledger build changes nothing; pytest services/forecast/tests/test_phase2_canonicalization.py -k Reconciliation passes."
+covers = ["REQ-07", "REQ-08"]
+after = [3, 4]
+hitl = true
+risk = "high"
+references = ["services/forecast/app/phase1/build_aggregates.py", "services/forecast/app/phase2/gaps.py", "services/forecast/app/phase2/reconcile.py"]
+refine = false

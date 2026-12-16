@@ -1,11 +1,17 @@
 import psycopg
+
 from app import config
+from app.canonical import CanonicalCursor
 
 _pool = None
 
 
-def connect() -> psycopg.Connection:
-    return psycopg.connect(config.DATABASE_URL, autocommit=True)
+def connect(*, canonical_only: bool = False) -> psycopg.Connection:
+    """Open a connection; canonical_only refuses reads of the legacy table."""
+    kwargs: dict = {}
+    if canonical_only:
+        kwargs["cursor_factory"] = CanonicalCursor
+    return psycopg.connect(config.DATABASE_URL, autocommit=True, **kwargs)
 
 
 def init_schema(conn: psycopg.Connection) -> None:

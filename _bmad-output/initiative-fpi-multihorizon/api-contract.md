@@ -1,7 +1,8 @@
 # API and dashboard contract — multi-horizon forecasts
 
 **STATUS:** APPROVED (documents only) — target contract for Phase E; the current shapes below were read from the code on 2026-12-14.
-**LAST UPDATED:** 2026-12-14
+**LAST UPDATED:** 2026-12-15
+**STATUS EVIDENCE:** 2026-12-15 (story 1.4) — `GET /api/v1/accuracy/summary` now carries `data_as_of` + `stale` (freshness from the canonical store, REQ-11) and `/admin/health` serves `reconciliation` from `market_intel.reconciliation_log` (REQ-08); verified by `tests/test_market_api.py` (16 passed); the doc remains a target contract for Phase E.
 **STATUS EVIDENCE:** 2026-12-14 — shapes read from `services/forecast/app/main.py`: `/api/v1/forecasts` (line 177, `days` capped `le=30`, returns `{commodity, mandi, generated_at, stale, disclaimer, forecasts[]}`), `/api/v1/commodities` (line 499, reads `market_intel.commodity_mandi_data_quality`), `/healthz` (515), `/readyz` (521), `/admin/health` (537). API was not running during measurement, so no latency figure was taken.
 
 Companion to `initiative-fpi-multihorizon.md` (REQ-32…REQ-40).
@@ -82,6 +83,8 @@ Query: `window_days` (default 30, max 365), `horizon`, `model_family`, `crop_cla
   "window_days": 30,
   "generated_at": "2026-12-14T22:10:00",
   "last_successful_ingestion": "2026-12-14",
+  "data_as_of": "2026-12-14",
+  "stale": false,
   "evaluated_forecasts": 559,
   "breakdown": [
     {"horizon_days": 7, "model_family": "seasonal_naive", "crop_class": "cereal",
@@ -93,7 +96,7 @@ Query: `window_days` (default 30, max 365), `horizon`, `model_family`, `crop_cla
 }
 ```
 
-Rules: `n` is reported per row so a thin bucket is visible; a bucket with `n < 30` is marked `"low_sample": true`. `last_successful_ingestion` comes from the canonical store's latest `arrival_date`, not from a job log (REQ-11). `evaluated_forecasts` counts rows inside the window that carry a computed `pct_error`.
+Rules: `n` is reported per row so a thin bucket is visible; a bucket with `n < 30` is marked `"low_sample": true`. `last_successful_ingestion` comes from the canonical store's latest `arrival_date`, not from a job log (REQ-11); `data_as_of` carries that date and `stale` is true when it is older than the 2-day freshness budget (INV-5). `evaluated_forecasts` counts rows inside the window that carry a computed `pct_error`.
 
 ## 5. `GET /api/v1/commodities`
 
@@ -128,7 +131,7 @@ Both return `source_date` no later than the requested `as_of`; a series that can
 | `GET /api/v1/commodities` | one grouped scan of the mart | ≤ 1 000 ms | mart indexed by commodity |
 | `GET /api/v1/accuracy/summary` | aggregate over evaluations | ≤ 1 000 ms | index on `evaluated_at` |
 
-Budgets are an Assumption for Phase E and become pass conditions in Phase F (OKR-5). `/admin/health` reports `ingestion: {latest_arrival_date, age_hours, stale}`, `gaps: {calendar_gaps_rows, known_upstream_gaps, unclassified}`, `models: {last_generated_at, champions_by_horizon}`, `exogenous: {msp, weather, futures}` and `evaluation: {evaluated_forecasts, last_evaluated_at}` — and it must not call `count(*)` on the 28M-row store per request.
+Budgets are an Assumption for Phase E and become pass conditions in Phase F (OKR-5). `/admin/health` reports `ingestion: {latest_arrival_date, age_hours, stale}`, `gaps: {calendar_gaps_rows, known_upstream_gaps, unclassified}`, `models: {last_generated_at, champions_by_horizon}`, `exogenous: {msp, weather, futures}`, `evaluation: {evaluated_forecasts, last_evaluated_at}` and `reconciliation` (the latest stored `reconcile.report()` row: canonical count, per-store count, difference, `reconciled`) — and it must not call `count(*)` on the 28M-row store per request.
 
 ## 8. Dashboard contract (`services/dashboard`)
 

@@ -242,6 +242,7 @@ def continuity_indicator(conn: psycopg.Connection, detail: bool = True) -> dict:
             ]
     passing = passing or 0
     result = {
+        "ok": True,
         "series": series or 0,
         "passing": passing,
         "sli": round(passing / series, 4) if series else 0.0,

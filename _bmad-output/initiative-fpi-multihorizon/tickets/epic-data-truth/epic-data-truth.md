@@ -66,6 +66,7 @@ Analysts and every later phase can trust the numbers: scored forecasts all carry
 | 2 | 2 | [One row per mandi-day](tickets/story-one-row-per-mandi-day.md) | REQ-04, REQ-05, REQ-06 | — |
 | 3 | 3 | [Gap ledger and continuity indicator](tickets/story-gap-ledger-continuity.md) | REQ-07, REQ-09 | 1 |
 | 4 | 4 | [Reconciled stores and canonical reads](tickets/story-reconciled-canonical-store.md) | REQ-08, REQ-10, REQ-11 | 1, 2 |
+| 5 | 5 | [Aggregate store and gap ledger rebuild from canonical](tickets/story-aggregate-store-rebuild.md) | REQ-07, REQ-08 | 3, 4 |
 
 ## Done when
 

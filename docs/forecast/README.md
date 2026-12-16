@@ -20,3 +20,7 @@ an accuracy claim lives here.
 comes from a held-out test period that was never used for model selection,
 hyperparameter tuning, or gate tuning — and every claim carries its evaluation
 period, sample size, naive baseline, and model version.
+
+**The data rule:** all data and all training use only the permanent CropFresh
+database (full 2020–2026 archive, 2020-01-01 to today) — never any other
+database, seed or fixture, and never a truncated training window.

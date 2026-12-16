@@ -34,9 +34,53 @@ def _a_commodity():
 
     url = os.environ.get("DATABASE_URL", DATABASE_URL_ENV["DATABASE_URL"])
     with psycopg.connect(url) as conn, conn.cursor() as cur:
+        # Qualified: the fixtures read the canonical store, the same table the
+        # endpoints serve — a bare name would resolve to the legacy table.
+        # The most-reported commodity of the latest day, via the arrival_date
+        # index (a full-table GROUP BY here exceeded the 180 s statement
+        # timeout on the 31.8M-row dev cluster, 2026-12-15).
         cur.execute(
-            """SELECT commodity, max(arrival_date) FROM mandi_prices
-               GROUP BY commodity ORDER BY count(*) DESC LIMIT 1""")
+            """WITH latest AS (SELECT max(arrival_date) AS d
+                               FROM market_intel.mandi_prices)
+               SELECT p.commodity_name, latest.d
+               FROM market_intel.mandi_prices p, latest
+               WHERE p.arrival_date = latest.d
+               GROUP BY p.commodity_name, latest.d
+               ORDER BY count(*) DESC LIMIT 1""")
+        row = cur.fetchone()
+    return (row[0], row[1]) if row else (None, None)
+
+
+def _commodity_absent_near_kolar():
+    """A commodity reported on the latest day but with no row in the last 33
+    days at any mandi within 100 km of Kolar (the endpoint's 30-day window
+    plus slack). Returns (name, as_of) or (None, None)."""
+    import math
+
+    import psycopg
+
+    radius, lat, lon = 100, KOLAR["lat"], KOLAR["lon"]
+    dlat = radius / 111.045
+    dlon = radius / (111.045 * max(math.cos(math.radians(lat)), 0.01))
+    url = os.environ.get("DATABASE_URL", DATABASE_URL_ENV["DATABASE_URL"])
+    with psycopg.connect(url) as conn, conn.cursor() as cur:
+        cur.execute(
+            """WITH latest AS (SELECT max(arrival_date) AS d
+                               FROM market_intel.mandi_prices),
+                     c AS (
+                     SELECT DISTINCT commodity_name
+                     FROM market_intel.mandi_prices, latest
+                     WHERE arrival_date = latest.d ORDER BY 1 LIMIT 6)
+               SELECT c.commodity_name, latest.d FROM c, latest
+               WHERE NOT EXISTS (
+                     SELECT 1 FROM market_intel.mandi_prices p
+                     WHERE p.commodity_name = c.commodity_name
+                       AND p.arrival_date >= latest.d - 33
+                       AND p.market_name IN (SELECT mandi FROM mandi_geo
+                           WHERE lat BETWEEN %s AND %s
+                             AND lon BETWEEN %s AND %s))
+               ORDER BY 1 LIMIT 1""",
+            (lat - dlat, lat + dlat, lon - dlon, lon + dlon))
         row = cur.fetchone()
     return (row[0], row[1]) if row else (None, None)
 
@@ -56,6 +100,10 @@ class RatesNearbyTest(unittest.TestCase):
     def setUpClass(cls):
         cls.commodity, cls.as_of = _a_commodity()
         assert cls.commodity, "dev db has no mandi_prices rows to test against"
+        cls.sparse_commodity, cls.sparse_as_of = _commodity_absent_near_kolar()
+        assert cls.sparse_commodity, (
+            "every commodity reported on the latest day also has a row within "
+            "100 km of Kolar — rewrite the no-recent-data fixture")
 
     def test_valid_commodity_and_location(self):
         r = _client().get("/api/v1/market/rates-nearby",
@@ -130,12 +178,14 @@ class RatesNearbyTest(unittest.TestCase):
         self.assertTrue(any("No mandi within" in w for w in body["warnings"]))
 
     def test_no_recent_price_data_lists_mandis_without_prices(self):
-        # Real db state (verified 2026-12-12 against market_intel.mandi_prices):
-        # Rice has no report in the last LOOKBACK_DAYS within 100 km of Kolar —
-        # mandis must be listed without prices, never with invented rates.
+        # Fixture picks a commodity reported on the latest canonical day but
+        # with no row in the last 33 days at any mandi within 100 km of Kolar
+        # (re-verified 2026-12-15: the original pinned example, Rice, began
+        # reporting near Kolar on 2026-12-13+ and drifted the old test).
+        # Mandis must be listed without prices, never with invented rates.
         r = _client().get(
             "/api/v1/market/rates-nearby",
-            params={"commodity": "Rice", **KOLAR,
+            params={"commodity": self.sparse_commodity, **KOLAR,
                     "radius_km": 100})
         self.assertEqual(r.status_code, 200)
         body = r.json()
@@ -201,6 +251,102 @@ class MarketForecastTest(unittest.TestCase):
         self.assertEqual(body["scope"], "no_data")
         self.assertTrue(any("No forecast available" in w
                             for w in body["warnings"]))
+
+
+class StalenessTest(unittest.TestCase):
+    """REQ-11 offline: stale is flagged the moment the canonical as-of ages
+    past the 2-day freshness budget (or is unknown), never hidden."""
+
+    def test_staleness_thresholds(self):
+        from app.main import staleness
+        self.assertFalse(staleness(0))
+        self.assertFalse(staleness(2))
+        self.assertTrue(staleness(3))
+        self.assertTrue(staleness(None))
+
+
+class CanonicalGuardTest(unittest.TestCase):
+    """REQ-10: a read that would resolve mandi_prices to the legacy
+    public.mandi_prices fails rather than serves."""
+
+    def test_guard_refuses_bare_and_public_qualified(self):
+        from app.canonical import LegacyReadRefused
+        from app.db import connect
+        with connect(canonical_only=True) as conn, conn.cursor() as cur:
+            for sql in ("SELECT count(*) FROM mandi_prices",
+                        "SELECT count(*) FROM public.mandi_prices",
+                        "SELECT count(*)\n  FROM public.mandi_prices"):
+                with self.assertRaises(LegacyReadRefused):
+                    cur.execute(sql)
+
+    def test_guard_allows_the_qualified_canonical_read(self):
+        from app.db import connect
+        with connect(canonical_only=True) as conn, conn.cursor() as cur:
+            # Bounded read: the point is that the guard lets the canonical
+            # table through, not the exact row count — a full count(*) on the
+            # 31.8M-row dev cluster can exceed the suite's 180 s timeout.
+            cur.execute(
+                """SELECT count(*) FROM (SELECT 1 FROM market_intel.mandi_prices
+                   LIMIT 10000) t""")
+            (n,) = cur.fetchone()
+        self.assertGreater(n, 0)
+
+    def test_guard_scans_composed_queries_too(self):
+        # A composed query is not a str; the guard must render and scan it,
+        # or sql.SQL() would be a way around REQ-10.
+        from psycopg import sql as psql
+
+        from app.canonical import LegacyReadRefused
+        from app.db import connect
+        with connect(canonical_only=True) as conn, conn.cursor() as cur:
+            bare = psql.SQL("SELECT count(*) FROM {}").format(
+                psql.SQL("public.mandi_prices"))
+            with self.assertRaises(LegacyReadRefused):
+                cur.execute(bare)
+            qualified = psql.SQL(
+                "SELECT count(*) FROM (SELECT 1 FROM {} LIMIT 10000) t"
+                ).format(psql.SQL("market_intel.mandi_prices"))
+            cur.execute(qualified)
+            (n,) = cur.fetchone()
+        self.assertGreater(n, 0)
+
+    def test_plain_connections_keep_ingest_reads(self):
+        # Ingestion deliberately counts the legacy table while landing rows;
+        # those connections opt out of the guard.
+        from app.db import connect
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM public.mandi_prices")
+            (n,) = cur.fetchone()
+        self.assertGreater(n, 0)
+
+    def test_api_maps_refusal_to_503(self):
+        from unittest.mock import patch
+
+        from app import main as main_module
+        from app.canonical import LegacyReadRefused
+        with patch.object(main_module, "connect",
+                          side_effect=LegacyReadRefused(
+                              "LEGACY_READ_REFUSED: refused")):
+            r = _client().get("/api/v1/prices/current")
+        self.assertEqual(r.status_code, 503)
+        self.assertIn("LEGACY_READ_REFUSED", r.json()["detail"])
+
+
+class AccuracySummaryFreshnessTest(unittest.TestCase):
+    """REQ-11: the summary's ingestion provenance is the canonical store's
+    own as-of date, with stale flagged against the 2-day budget."""
+
+    def test_summary_reports_canonical_as_of_and_stale(self):
+        r = _client().get("/api/v1/accuracy/summary")
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        for key in ("data_as_of", "stale", "last_successful_ingestion",
+                    "freshness_ok", "data_freshness_age_days"):
+            self.assertIn(key, body)
+        self.assertEqual(body["last_successful_ingestion"], body["data_as_of"])
+        self.assertEqual(body["stale"], not body["freshness_ok"])
+        age = body["data_freshness_age_days"]
+        self.assertEqual(body["freshness_ok"], age is not None and age <= 2)
 
 
 if __name__ == "__main__":

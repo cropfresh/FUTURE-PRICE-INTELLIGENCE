@@ -3,9 +3,11 @@ import secrets
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Security, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 
 from app import config
+from app.canonical import LegacyReadRefused
 from app.db import connect
 from app.ingestion import datagov
 from app.ingestion import ncdex
@@ -25,8 +27,23 @@ app.add_middleware(
 )
 
 
-def _conn():
-    return connect()
+def staleness(age_days: int | None) -> bool:
+    """REQ-11: stale when the canonical as-of is older than the 2-day
+    freshness budget (or unknown). Stale is flagged, never hidden."""
+    return not (age_days is not None and age_days <= 2)
+
+
+def _conn(canonical_only: bool = True):
+    """API connection. Farmer-facing reads get the canonical-only guard
+    (REQ-10); ingest endpoints opt out because ingestion deliberately counts
+    the legacy table while landing rows."""
+    return connect(canonical_only=canonical_only)
+
+
+@app.exception_handler(LegacyReadRefused)
+def _legacy_read_refused(request, exc: LegacyReadRefused):
+    # REQ-10: fail the read rather than serve legacy rows.
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 def httpx_client():
@@ -336,13 +353,12 @@ def accuracy_summary():
         validated, not_recommended, untested = cur.fetchone()
         cur.execute("SELECT max(arrival_date) FROM market_intel.mandi_prices")
         (freshness,) = cur.fetchone()
-        cur.execute(
-            "SELECT max(finished_at) FROM market_intel.daily_import_log "
-            "WHERE status = 'ok'")
-        last_import = cur.fetchone()[0]
+        # REQ-11: ingestion freshness is the canonical store's own as-of date,
+        # not a job-log row; the age drives the stale flag below.
         cur.execute("SELECT (CURRENT_DATE - max(arrival_date)) "
                     "FROM market_intel.mandi_prices")
         (freshness_age,) = cur.fetchone()
+    freshness_ok = not staleness(freshness_age)
     return {
         "live": {
             "evaluated_forecasts": n,
@@ -368,8 +384,10 @@ def accuracy_summary():
         },
         "data_freshness": freshness.isoformat() if freshness else None,
         "data_freshness_age_days": freshness_age,
-        "freshness_ok": (freshness_age is not None and freshness_age <= 2),
-        "last_successful_ingestion": last_import.isoformat() if last_import else None,
+        "freshness_ok": freshness_ok,
+        "stale": not freshness_ok,
+        "data_as_of": freshness.isoformat() if freshness else None,
+        "last_successful_ingestion": freshness.isoformat() if freshness else None,
         "disclaimer": ("Forecasts are estimates based on historical mandi "
                        "prices and may be inaccurate. Do not use them as the "
                        "sole basis for buying, selling, or storage decisions."),
@@ -579,6 +597,7 @@ def health():
             # FPI-003: coverage quality + recent failure alerts, so an ingest
             # outage is visible here without shell access to the server.
             from app.health import continuity_indicator, data_health
+            from app.phase2 import reconcile
             coverage = data_health(conn)
             try:
                 # A missing 031 must not blank the health read; aggregates only
@@ -586,6 +605,12 @@ def health():
                 continuity = continuity_indicator(conn, detail=False)
             except Exception as e:  # pragma: no cover - surfaced for ops
                 continuity = {"ok": False, "error": str(e)}
+            try:
+                # REQ-08: the latest reconciliation report, read from the log
+                # table — never a count(*) over the canonical store per request.
+                reconciliation = reconcile.latest(conn)
+            except Exception as e:  # pragma: no cover - surfaced for ops
+                reconciliation = {"ok": False, "error": str(e)}
             cur.execute("""SELECT created_at, job, severity, message
                            FROM job_alerts ORDER BY id DESC LIMIT 5""")
             recent_alerts = [
@@ -598,6 +623,7 @@ def health():
             "futures_prices": {"latest_trade_date": f_latest and f_latest.isoformat(), "rows": f_total},
             "coverage": coverage,
             "continuity": continuity,
+            "reconciliation": reconciliation,
             "recent_alerts": recent_alerts,
         }
     except Exception as e:  # pragma: no cover - surfaced for ops
@@ -607,7 +633,7 @@ def health():
 
 @app.post("/admin/ingest/mandi", dependencies=[Depends(require_admin)])
 def trigger_mandi_ingest(max_pages: int | None = None):
-    conn = _conn()
+    conn = _conn(canonical_only=False)
     try:
         return datagov.ingest(api_key=config.DATA_GOV_API_KEY, conn=conn, max_pages=max_pages)
     finally:
@@ -616,7 +642,7 @@ def trigger_mandi_ingest(max_pages: int | None = None):
 
 @app.post("/admin/ingest/ncdex", dependencies=[Depends(require_admin)])
 def trigger_ncdex_ingest(days: int = 1):
-    conn = _conn()
+    conn = _conn(canonical_only=False)
     try:
         stored = 0
         with httpx_client() as client:
@@ -636,7 +662,7 @@ async def upload_amic_bulletin(
     uploaded_by: str | None = None,
 ):
     pdf_bytes = await file.read()
-    conn = _conn()
+    conn = _conn(canonical_only=False)
     try:
         return amic.store_bulletin(
             conn, pdf_bytes, published_period,
@@ -651,7 +677,7 @@ async def upload_amic_bulletin(
 def key_amic_forecasts(req: amic.KeyingRequest):
     """Manual keying of verified AMIC seasonal forecasts (PDF parsing is out
     of MVP). Rows land in price_forecasts with model='angrau-amic'."""
-    conn = _conn()
+    conn = _conn(canonical_only=False)
     try:
         return amic.key_forecasts(conn, req)
     finally:

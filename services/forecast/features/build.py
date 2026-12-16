@@ -27,24 +27,26 @@ from . import calendar_seed, metadata, spec
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 DDL_PATH = _REPO_ROOT / "db" / "init" / "010_phase2_feature_pipeline.sql"
-# Phase 3 signals live in an idempotent migration so a live database converges
-# without a rebuild; it is applied on every run, after the base DDL.
-MIGRATION_PATH = (
-    _REPO_ROOT / "db" / "migrations" / "014_phase3_feature_signals.up.sql"
+# Phase 3 signals live in idempotent migrations so a live database converges
+# without a rebuild; they are applied on every run, after the base DDL.
+MIGRATION_PATHS = (
+    _REPO_ROOT / "db" / "migrations" / "014_phase3_feature_signals.up.sql",
+    _REPO_ROOT / "db" / "migrations" / "035_feature_origin_signals.up.sql",
 )
 
 _DAY0 = "DATE '1970-01-01'"
 
 
 def ensure_schema(conn) -> None:
-    """Apply the feature-store DDL and the Phase 3 migration (idempotent)."""
+    """Apply the feature-store DDL and its migrations (idempotent)."""
     conn.execute(DDL_PATH.read_text())
-    # psql metacommands (\set) are not SQL: drop them for the driver.
-    migration = "\n".join(
-        line for line in MIGRATION_PATH.read_text().splitlines()
-        if not line.lstrip().startswith("\\")
-    )
-    conn.execute(migration)
+    for path in MIGRATION_PATHS:
+        # psql metacommands (\set) are not SQL: drop them for the driver.
+        migration = "\n".join(
+            line for line in path.read_text().splitlines()
+            if not line.lstrip().startswith("\\")
+        )
+        conn.execute(migration)
 
 
 def _chunks(conn, commodities, states):
@@ -122,6 +124,28 @@ CREATE TEMP TABLE IF NOT EXISTS raw_attrs (
     variety text, grade text, ingested_day integer
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_raw_attrs ON raw_attrs (mandi_id, day_value);
+CREATE TEMP TABLE IF NOT EXISTS gap_src (
+    mandi_id integer, day_value integer
+);
+CREATE INDEX IF NOT EXISTS ix_gap_src ON gap_src (mandi_id, day_value);
+"""
+
+_GAP_SRC_LOAD = """
+INSERT INTO gap_src (mandi_id, day_value)
+SELECT mm.mandi_id, (g.gap_end - DATE '1970-01-01')::int
+FROM market_intel.calendar_gaps g
+JOIN public.state_master sm
+  ON sm.state_norm = public.fpi_norm(g.state_name)
+JOIN public.district_master dd
+  ON dd.state_id = sm.state_id
+ AND dd.district_norm = public.fpi_norm(g.district_name)
+JOIN public.mandi_master mm
+  ON mm.district_id = dd.district_id
+ AND mm.mandi_norm = public.fpi_norm(g.market_name)
+JOIN public.commodity_master cm
+  ON cm.commodity_id = %(cid)s
+ AND cm.commodity_norm = public.fpi_norm(g.commodity_name)
+WHERE g.gap_end IS NOT NULL
 """
 
 _RAW_ATTRS_LOAD = f"""
@@ -207,6 +231,7 @@ def _win_exprs() -> list[str]:
         *(f"l{k}.modal_price AS price_lag_{k}d"
           for k in sorted({1, 2, *spec.LAG_DAYS})),
         "l1.arrivals AS arr_last",
+        "(l1.arrivals IS NOT NULL) AS arr_present",
         "last_value(s.modal_price) OVER wh AS last_known_price",
         "s.day_value - max(s.day_value) OVER wh AS days_since_last_obs",
         "s.day_value - max(s.ingested_day) OVER wh AS freshness_days",
@@ -267,6 +292,7 @@ def _rolled_exprs() -> list[str]:
         "mr.n_rep AS state_mandis_reporting_7d",
         # arrivals (spec min-periods: avg7 >= 3, avg30 >= 10, vol30 >= 2)
         "w.arr_last AS arrivals_last",
+        "w.arr_present AS arrivals_present",
         "(CASE WHEN w.arrc7 >= 3 THEN w.arrm7 END) AS arrivals_avg_7d",
         "(CASE WHEN w.arrc30 >= 10 THEN w.arrm30 END) AS arrivals_avg_30d",
         "(CASE WHEN w.arrc30 >= 2 THEN w.arrs30 END) AS arrivals_vol_30d",
@@ -308,6 +334,8 @@ def _derived_exprs() -> dict:
         "arrivals_pct_change_7d": _ratio(
             "r.arrivals_avg_7d - (CASE WHEN r._arrc14b >= 3 THEN r._arrm14b END)",
             "(CASE WHEN r._arrc14b >= 3 THEN r._arrm14b END)"),
+        "msp_floor_inr_qtl": "msp.msp_inr_qtl",
+        "price_to_msp_ratio": _ratio("r.last_known_price", "msp.msp_inr_qtl"),
     }
 
 
@@ -327,6 +355,14 @@ def _seasonal_exprs() -> dict:
         "woy": f"extract(week from {d})::smallint",
         "month": f"extract(month from {d})::smallint",
         "quarter": f"extract(quarter from {d})::smallint",
+        "days_to_month_end": (
+            f"(extract(day from (date_trunc('month', {d}) + interval '1 month - 1 day')) "
+            f"- extract(day from {d}))::smallint"
+        ),
+        "gap_age_days": (
+            "(SELECT d.day_value - max(g.day_value) FROM gap_src g "
+            "WHERE g.mandi_id = d.mandi_id AND g.day_value < d.day_value)"
+        ),
         "fin_year": f"(extract(year from {d}) + CASE WHEN extract(month from {d}) >= "
                     f"{spec.FY_START_MONTH} THEN 0 ELSE -1 END)::smallint",
         "fin_month": f"((((extract(month from {d})::int - {spec.FY_START_MONTH}) %% 12 "
@@ -452,6 +488,16 @@ derived AS (
                              RANGE BETWEEN 30 PRECEDING AND 1 PRECEDING)
             ) n
     ON n.chunk_mandi = r.mandi_id AND n.day_value = r.day_value
+  LEFT JOIN LATERAL (
+      SELECT m.msp_inr_qtl
+      FROM market_intel.msp_series m
+      JOIN public.commodity_master cm ON cm.commodity_id = %(cid)s
+      WHERE lower(cm.commodity_name) = lower(m.commodity)
+        AND m.effective_from <= r.arrival_date
+        AND r.arrival_date <= m.effective_to
+      ORDER BY m.effective_from DESC
+      LIMIT 1
+  ) msp ON true
 )
 INSERT INTO features.price_features (
   commodity_id, state_id, district_id, mandi_id, price_date,
@@ -587,10 +633,12 @@ def build(conn, commodities=None, states=None, start_date=None, end_date=None,
         }
         conn.execute(
             """TRUNCATE chunk_src;
-               TRUNCATE nbr_src; TRUNCATE nbr_daily;""")
+               TRUNCATE nbr_src; TRUNCATE nbr_daily; TRUNCATE gap_src;""")
         # attribute passthrough (variety/grade/ingested_at) from raw
         # mandi_prices via the same fpi_norm resolution Phase 1 used
         conn.execute(_RAW_ATTRS_LOAD, chunk_params)
+        # gap ledger (read-only): past gap ends for this commodity's series
+        conn.execute(_GAP_SRC_LOAD, chunk_params)
         # prices/keys from the Phase 1 aggregates (duplicates already
         # resolved there as the median of the day's rows)
         conn.execute(_CHUNK_SRC_LOAD, chunk_params)

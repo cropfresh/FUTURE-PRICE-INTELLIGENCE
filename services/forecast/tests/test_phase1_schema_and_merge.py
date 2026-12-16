@@ -7,8 +7,10 @@ Phase 1 contract from docs/market-intelligence/05-TICKET-FPI-001.md:
   * the features.* and backtests.* base tables exist,
   * every index on market_intel.mandi_prices is valid and ready,
   * market_intel.mandi_prices has no null keys and no non-positive modal_price,
-  * no valid row of public.mandi_prices is missing from the canonical store
-    (the merge in db/migrations/014 is complete),
+  * no valid, resolvable row of public.mandi_prices is missing from the
+    canonical store (compared in resolved space — the 018 write trigger
+    canonicalizes state/district/market/commodity, so raw landing spellings
+    are not what the store holds),
   * a (state, commodity, arrival_date) lookup is served by
     idx_mandi_prices_state_commodity_date, never by a full table scan.
 """
@@ -178,25 +180,68 @@ class Phase1SchemaAndMergeTests(unittest.TestCase):
     # Merge completeness: public -> market_intel
     # ------------------------------------------------------------------
     def test_no_unmigrated_valid_public_rows(self):
-        # Same matching rule as db/migrations/014 (district-aware, NULL-safe).
+        # Same resolution as the promotion path (_RESOLVED_LANDING in
+        # app/ingestion/datagov.py): state/district/market/commodity are
+        # canonicalized on write (017/018 trigger), so the store's identity is
+        # the resolved one, not the raw landing spelling. Spellings that no
+        # alias row resolves are refused by design ("a row in market_alias,
+        # never a guess here"), so only resolvable rows must be present.
+        # Two stages keep the scan affordable: a raw-key match proves the
+        # resolved identity is present too (same row, same resolution), so the
+        # costly resolved probes only run on the raw-key misses (~1.6M rows),
+        # not the whole 12.3M-row landing table. Stage 2 resolves each row once
+        # (LATERAL) instead of re-running fpi_canonical_state in every probe.
         n = self._scalar(
-            "SELECT count(*) FROM public.mandi_prices p "
-            "WHERE p.modal_price > 0 "
-            "AND p.arrival_date IS NOT NULL "
-            "AND p.commodity IS NOT NULL AND p.mandi IS NOT NULL "
+            "WITH raw_missing AS ("
+            "  SELECT p.state, p.district, p.mandi, p.commodity, p.variety, "
+            "         p.grade, p.arrival_date "
+            "  FROM public.mandi_prices p "
+            "  WHERE p.modal_price > 0 "
+            "  AND p.arrival_date IS NOT NULL "
+            "  AND p.commodity IS NOT NULL AND p.mandi IS NOT NULL "
+            "  AND NOT EXISTS ("
+            "    SELECT 1 FROM market_intel.mandi_prices m "
+            "    WHERE m.state_name = p.state "
+            "    AND m.district_name IS NOT DISTINCT FROM p.district "
+            "    AND m.market_name = p.mandi "
+            "    AND m.commodity_name = p.commodity "
+            "    AND m.variety IS NOT DISTINCT FROM p.variety "
+            "    AND m.grade IS NOT DISTINCT FROM p.grade "
+            "    AND m.arrival_date = p.arrival_date)), "
+            "resolved AS ("
+            "  SELECT p.*, s0.canon_state, s0.state_norm, "
+            "         public.fpi_canonical_location('district', "
+            "             s0.canon_state, p.district) AS canon_district, "
+            "         public.fpi_canonical_location('market', "
+            "             s0.canon_state, p.mandi) AS canon_market, "
+            "         public.fpi_canonical_commodity(p.commodity) AS canon_commodity "
+            "  FROM raw_missing p, LATERAL ("
+            "    SELECT public.fpi_canonical_state(p.state) AS canon_state, "
+            "           public.fpi_norm(public.fpi_canonical_state(p.state)) AS state_norm"
+            "  ) s0) "
+            "SELECT count(*) FROM resolved p "
+            "WHERE (EXISTS ("
+            "  SELECT 1 FROM market_intel.market_alias a "
+            "  WHERE a.state_name = p.canon_state AND a.raw_name = p.mandi) "
+            "OR EXISTS ("
+            "  SELECT 1 FROM public.location_alias la "
+            "  WHERE la.kind = 'market' "
+            "  AND la.state_norm = p.state_norm "
+            "  AND la.norm_key = public.fpi_norm(p.mandi))) "
             "AND NOT EXISTS ("
             "  SELECT 1 FROM market_intel.mandi_prices m "
-            "  WHERE m.state_name = p.state "
-            "  AND m.district_name IS NOT DISTINCT FROM p.district "
-            "  AND m.market_name = p.mandi "
-            "  AND m.commodity_name = p.commodity "
+            "  WHERE m.state_name = p.canon_state "
+            "  AND m.district_name IS NOT DISTINCT FROM p.canon_district "
+            "  AND m.market_name = p.canon_market "
+            "  AND m.commodity_name = p.canon_commodity "
             "  AND m.variety IS NOT DISTINCT FROM p.variety "
             "  AND m.grade IS NOT DISTINCT FROM p.grade "
             "  AND m.arrival_date = p.arrival_date)")
         self.assertEqual(
             n, 0,
-            "%s valid public.mandi_prices rows absent from "
-            "market_intel.mandi_prices (migration 014 incomplete)" % n)
+            "%s valid, resolvable public.mandi_prices rows absent from "
+            "market_intel.mandi_prices (promotion backlog: landed days never "
+            "promoted)" % n)
 
     # ------------------------------------------------------------------
     # Planner: indexed (state, commodity, arrival_date) lookup

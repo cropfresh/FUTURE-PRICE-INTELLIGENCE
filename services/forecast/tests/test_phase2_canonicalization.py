@@ -30,12 +30,14 @@ import pytest
 pytestmark = pytest.mark.live  # reads the real dev Postgres on DATABASE_URL
 from app.phase2.gaps import classify
 
-# Every read below finishes in seconds against the 28M-row store, so a hung
+# Every read below finishes in seconds against the 31.8M-row store, so a hung
 # statement should fail fast rather than hold the run for the old 20 minutes.
-# work_mem lifts the gap-view hash aggregates off the 4MB default without
-# letting them thrash the dev box.
-STATEMENT_TIMEOUT_MS = 180 * 1000
-WORK_MEM = "64MB"
+# The one live reconciliation scan (missing-days group-by) legitimately takes
+# ~2 min; the headroom below keeps a slow-but-moving scan alive while a truly
+# hung one still fails fast. work_mem keeps the hash aggregates in memory —
+# at 64MB they spill to disk and roughly double the scan time.
+STATEMENT_TIMEOUT_MS = 600 * 1000
+WORK_MEM = "256MB"
 
 
 class GapClassifierTests(unittest.TestCase):
@@ -830,6 +832,195 @@ class IdentityWritePathTests(unittest.TestCase):
     def unresolved_names(self):
         from app.ingestion.datagov import unresolved_spellings
         return [raw for _, raw, _ in unresolved_spellings(self.conn, self.DAY)]
+
+
+class ReconciliationTests(unittest.TestCase):
+    """REQ-08: every derived store is measured against the canonical row
+    count, and a store that does not match is named, never hidden.
+
+    The single live report() call below pays the real missing-days scan
+    (~2 min against the 31.8M-row store); the negative cases use the store
+    overrides and the ledger_missing_days injection so they stay fast and
+    keep working after story 1.5 rebuilds the aggregate store.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.conn = psycopg.connect(DATABASE_URL, autocommit=True)
+        with cls.conn.cursor() as cur:
+            cur.execute("SET statement_timeout = '%s'" % STATEMENT_TIMEOUT_MS)
+            cur.execute("SET work_mem = '%s'" % WORK_MEM)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.conn.close()
+
+    def scalar(self, sql, params=None):
+        with self.conn.cursor() as cur:
+            cur.execute(sql, params)
+            return cur.fetchone()[0]
+
+    def test_published_accuracy_views_exclude_flagged_rows(self):
+        """033: every backtests view that aggregates evaluations carries the
+        same quality_flag filter as the headline live-accuracy view (finding F1)."""
+        for view in ("v_forecast_accuracy", "v_forecast_accuracy_by_commodity",
+                     "v_forecast_vs_actual"):
+            with self.conn.cursor() as cur:
+                cur.execute("SELECT pg_get_viewdef(%s::regclass)", (f"backtests.{view}",))
+                ddl = cur.fetchone()[0]
+            self.assertIn("quality_flag = 'ok'", ddl, view)
+
+    def test_continuity_payload_is_bounded_and_flagged_ok(self):
+        """F2/F3: the top-200 matview stays bounded with unique ranks, and the
+        continuity payload carries ok=true on success (failure sets ok=false)."""
+        from app.health import continuity_indicator
+        total = self.scalar(
+            "SELECT count(*) FROM market_intel.continuity_sli_top200")
+        distinct_ranks = self.scalar(
+            "SELECT count(DISTINCT rank) FROM market_intel.continuity_sli_top200")
+        self.assertLessEqual(total, 200)
+        self.assertEqual(total, distinct_ranks)
+        self.assertIs(continuity_indicator(self.conn, detail=False)["ok"], True)
+
+    def test_live_report_names_each_store_against_canonical(self):
+        from app.phase2 import reconcile
+        rep = reconcile.report(self.conn)
+        self.assertEqual(
+            rep["canonical_rows"],
+            self.scalar("SELECT count(*) FROM market_intel.mandi_prices"))
+        self.assertEqual(
+            rep["all_reconciled"],
+            all(s["reconciled"] for s in rep["stores"]))
+        by_store = {s["store"]: s for s in rep["stores"]}
+        # The data-quality mart is refreshed from the canonical store and must
+        # reconcile exactly (measured 2026-12-15: 31,822,877 = 31,822,877).
+        dq = by_store["market_intel.commodity_mandi_data_quality"]
+        self.assertEqual(dq["difference"], 0)
+        self.assertTrue(dq["reconciled"])
+        # The aggregate store still rests on the legacy table (story 1.5's
+        # gated rebuild): it must be reported with its real difference, never
+        # hidden — whatever that difference is today.
+        agg = by_store["public.daily_mandi_price_aggregates"]
+        self.assertEqual(agg["difference"], agg["rows"] - rep["canonical_rows"])
+        self.assertEqual(agg["reconciled"], agg["difference"] == 0)
+        # The ledger is compared against the canonical missing days, not the
+        # canonical row count.
+        led = by_store["market_intel.calendar_gaps"]
+        self.assertEqual(
+            led["rows"],
+            self.scalar("SELECT COALESCE(sum(gap_days), 0) "
+                        "FROM market_intel.calendar_gaps"))
+
+    def test_a_dishonest_store_is_named(self):
+        from app.phase2 import reconcile
+        with self.conn.cursor() as cur:
+            cur.execute("CREATE TABLE market_intel.tmp_recon_scratch "
+                        "(row_count bigint)")
+            cur.execute("INSERT INTO market_intel.tmp_recon_scratch "
+                        "VALUES (5), (7)")
+        try:
+            rep = reconcile.report(
+                self.conn,
+                data_quality_store="market_intel.tmp_recon_scratch",
+                ledger_missing_days=99)
+        finally:
+            with self.conn.cursor() as cur:
+                cur.execute("DROP TABLE market_intel.tmp_recon_scratch")
+        scratch = next(s for s in rep["stores"]
+                       if s["store"] == "market_intel.tmp_recon_scratch")
+        self.assertEqual(scratch["rows"], 12)
+        self.assertFalse(scratch["reconciled"])
+        self.assertEqual(scratch["difference"], 12 - rep["canonical_rows"])
+        self.assertFalse(rep["all_reconciled"])
+
+    def test_zero_difference_is_exactly_the_match(self):
+        from app.phase2 import reconcile
+        canon = self.scalar("SELECT count(*) FROM market_intel.mandi_prices")
+        missing = 42
+        with self.conn.cursor() as cur:
+            cur.execute("CREATE TABLE market_intel.tmp_recon_dq (row_count bigint)")
+            cur.execute("INSERT INTO market_intel.tmp_recon_dq VALUES (%s)", (canon,))
+            cur.execute("CREATE TABLE market_intel.tmp_recon_agg "
+                        "(observation_count bigint)")
+            cur.execute("INSERT INTO market_intel.tmp_recon_agg VALUES (%s)", (canon,))
+            cur.execute("CREATE TABLE market_intel.tmp_recon_led (gap_days bigint)")
+            cur.execute("INSERT INTO market_intel.tmp_recon_led VALUES (%s)", (missing,))
+        try:
+            rep = reconcile.report(
+                self.conn,
+                data_quality_store="market_intel.tmp_recon_dq",
+                aggregate_store="market_intel.tmp_recon_agg",
+                ledger_store="market_intel.tmp_recon_led",
+                ledger_missing_days=missing)
+        finally:
+            with self.conn.cursor() as cur:
+                cur.execute("DROP TABLE market_intel.tmp_recon_dq")
+                cur.execute("DROP TABLE market_intel.tmp_recon_agg")
+                cur.execute("DROP TABLE market_intel.tmp_recon_led")
+        self.assertTrue(rep["all_reconciled"])
+        self.assertTrue(all(s["difference"] == 0 for s in rep["stores"]))
+
+    def test_report_is_recorded_and_readable(self):
+        from app.phase2 import reconcile
+        rep = {"canonical_rows": 3, "stores": [], "all_reconciled": True}
+        rid = reconcile.record(self.conn, rep)
+        try:
+            got = reconcile.latest(self.conn)
+        finally:
+            with self.conn.cursor() as cur:
+                cur.execute("DELETE FROM market_intel.reconciliation_log "
+                            "WHERE id = %s", (rid,))
+        self.assertEqual(got["report"]["canonical_rows"], 3)
+        self.assertTrue(got["all_reconciled"])
+        self.assertIsNotNone(got["at"])
+
+    def test_check_and_alert_pages_only_on_drift(self):
+        from app.phase2 import reconcile
+        canon = self.scalar("SELECT count(*) FROM market_intel.mandi_prices")
+        missing = 7
+        with self.conn.cursor() as cur:
+            cur.execute("CREATE TABLE market_intel.tmp_recon_dq (row_count bigint)")
+            cur.execute("INSERT INTO market_intel.tmp_recon_dq VALUES (%s)", (canon,))
+            cur.execute("CREATE TABLE market_intel.tmp_recon_agg "
+                        "(observation_count bigint)")
+            cur.execute("INSERT INTO market_intel.tmp_recon_agg VALUES (%s)", (canon,))
+            cur.execute("CREATE TABLE market_intel.tmp_recon_led (gap_days bigint)")
+            cur.execute("INSERT INTO market_intel.tmp_recon_led VALUES (%s)", (missing,))
+        try:
+            rep = reconcile.check_and_alert(
+                self.conn, job="recon_selftest",
+                data_quality_store="market_intel.tmp_recon_dq",
+                aggregate_store="market_intel.tmp_recon_agg",
+                ledger_store="market_intel.tmp_recon_led",
+                ledger_missing_days=missing)
+            self.assertTrue(rep["all_reconciled"])
+            alerts = self.scalar(
+                "SELECT count(*) FROM job_alerts "
+                "WHERE job = 'recon_selftest'")
+            self.assertEqual(alerts, 0)
+            # Now the same scratch dq store reports a wrong count: an alert
+            # row must land, naming the store.
+            with self.conn.cursor() as cur:
+                cur.execute("UPDATE market_intel.tmp_recon_dq SET row_count = 1")
+            rep = reconcile.check_and_alert(
+                self.conn, job="recon_selftest",
+                data_quality_store="market_intel.tmp_recon_dq",
+                aggregate_store="market_intel.tmp_recon_agg",
+                ledger_store="market_intel.tmp_recon_led",
+                ledger_missing_days=missing)
+            self.assertFalse(rep["all_reconciled"])
+            named = self.scalar(
+                """SELECT count(*) FROM job_alerts
+                    WHERE job = 'recon_selftest'
+                      AND message LIKE '%tmp_recon_dq%'""")
+            self.assertGreaterEqual(named, 1)
+        finally:
+            with self.conn.cursor() as cur:
+                cur.execute("DROP TABLE market_intel.tmp_recon_dq")
+                cur.execute("DROP TABLE market_intel.tmp_recon_agg")
+                cur.execute("DROP TABLE market_intel.tmp_recon_led")
+                cur.execute("DELETE FROM job_alerts "
+                            "WHERE job = 'recon_selftest'")
 
 
 if __name__ == "__main__":

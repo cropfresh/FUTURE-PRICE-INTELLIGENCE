@@ -26,6 +26,7 @@ from app.forecasting.engine import run_daily  # noqa: E402
 from app.health import (alert, check_and_alert, continuity_indicator,
                         record_field_population)  # noqa: E402
 from app.recommend import recommend  # noqa: E402
+from app.phase2 import reconcile  # noqa: E402
 from backtest import run as run_backtest  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -152,6 +153,15 @@ def run(n_pairs: int, n_commodities: int) -> dict:
             out["continuity"] = {"ok": False, "error": str(e)}
             alert(conn, "daily_job",
                   f"continuity indicator not reported: {e}")
+        # REQ-08: reconcile the derived stores to the canonical row count once
+        # a day; a dishonest store is recorded in reconciliation_log and raises
+        # a job_alerts row, never a crashed run. The missing-days measurement
+        # scans the canonical store, so this lives in the daily job — the
+        # health read polls only the log table.
+        try:
+            out["reconciliation"] = reconcile.check_and_alert(conn)
+        except Exception as e:  # noqa: BLE001
+            alert(conn, "daily_job", f"reconciliation not recorded: {e}")
     return out
 
 

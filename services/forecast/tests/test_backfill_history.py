@@ -72,7 +72,7 @@ class FakeCursor:
         return False
 
     def execute(self, sql, params=None):
-        self.parent.executed.append((sql.strip().split()[0], params))
+        self.parent.executed.append((" ".join(sql.split()), params))
         self.rowcount = self.parent.promoted
 
     def executemany(self, sql, rows):
@@ -217,8 +217,14 @@ def test_apply_promotes_once_per_day(monkeypatch, tmp_path):
                   "--apply", "--log", str(log)])
 
     assert rc == 0
-    assert len(conn.executemany_calls) == 1
-    assert [sql for sql, _ in conn.executed].count("INSERT") == 1  # one promotion per day
+    assert len(conn.executemany_calls) == 1  # one landing write
+    # one promotion per day: exactly one statement inserts into the canonical
+    # store (the CanonicalUpsert CTE) — the same archive-then-upsert contract
+    # as the daily path, never a bare INSERT. Both contract statements may log
+    # duplicates (archive: pre-existing keys; upsert: intra-batch keys).
+    promotions = [sql for sql, _ in conn.executed
+                  if "INSERT INTO market_intel.mandi_prices" in sql]
+    assert len(promotions) == 1
     rec = json.loads(log.read_text().splitlines()[0])
     assert rec["status"] == "applied" and rec["promoted"] == 2
     assert rec["landing_before"] == conn.stored  # captured before the write

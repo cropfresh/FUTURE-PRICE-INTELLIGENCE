@@ -5,7 +5,8 @@
 **Version:** 1.0
 **Date:** 2026-11-19
 **STATUS:** APPROVED - implemented (see 05-TICKET-FPI-001.md, STATUS: IN PROGRESS; 2026-11-25 FPI-003: Silo replaces the unobtainable MinIO image, scheduler runs in the API image)
-**LAST UPDATED:** 2026-11-25
+**LAST UPDATED:** 2026-12-16
+**STATUS EVIDENCE:** 2026-12-16 — §6 records the one-database/one-training-window rule; live psql on 127.0.0.1:5433/market_intel: mandi_prices min arrival_date 2020-01-01, max 2026-12-16, 31,861,955 rows.
 **STATUS EVIDENCE:** 2026-12-10 — `docker-compose.yml` uses `docker.io/pgsty/silo` (drop-in fork; same `server /data` command, `MINIO_ROOT_*` env, S3 API) because `minio/minio` was removed from Docker Hub in Sep 2026 and `quay.io/minio/minio` requires auth; the compose `scheduler` service runs `scripts/scheduler.py` from the API image at `FPI_RUN_HOUR_IST` (22:00 IST default; moved from 06:30 on 2026-12-10 because data.gov.in replaces its snapshot at ~08:30 IST and only exposes the current day).
 
 ---
@@ -50,3 +51,4 @@ Start as a **single Python service** (models + API + scheduler together) — sim
 
 - Preserve business model: 0% farmer commission, 4–8% platform margin, UPI payments, QR traceability, AI + human quality verification. Price intelligence is read-only supporting data — it does not alter settlement or commission logic.
 - Farmer-facing views must work on low bandwidth; forecast payloads stay small (JSON, max 30-day horizon per request).
+- **One database, one training window (2026-12-16):** every read and every model training run uses only the permanent CropFresh database (`postgres://cropfresh@127.0.0.1:5433/market_intel` on the `pgdata/` cluster), which holds the full 2020–2026 archive — 2020-01-01 to today, 31,861,955 `mandi_prices` rows at check, max `arrival_date` 2026-12-16. Never use any other database, seed, fixture or external source for training; train on this database only.

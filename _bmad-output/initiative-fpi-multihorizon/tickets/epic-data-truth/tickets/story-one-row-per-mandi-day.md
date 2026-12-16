@@ -7,7 +7,7 @@ parent: "epic-data-truth"
 covers: ["REQ-04", "REQ-05", "REQ-06"]
 okrs: []
 invariants: ["INV-1", "INV-9"]
-context: ["services/forecast/app/phase2/canonical.py", "services/forecast/app/phase2/hygiene.py", "db/migrations/019_mandi_prices_dedupe.up.sql", "db/migrations/020_market_identity.up.sql"]
+context: ["services/forecast/app/phase2/canonical.py", "services/forecast/app/phase2/hygiene.py", "db/migrations/019_mandi_prices_dedupe.up.sql", "db/migrations/020_market_identity.up.sql", "db/migrations/030_grade_group_td2_faq.up.sql"]
 after: []
 assignee: ""
 refined: true
@@ -58,3 +58,4 @@ Verify: run the duplicate-key count query against the canonical store and confir
 - prd — _bmad-output/initiative-fpi-multihorizon/prd-multihorizon-forecasting.md, §4 Phase A, §8 D2
 - architecture — db/migrations/020_market_identity.up.sql
 - architecture — db/migrations/019_mandi_prices_dedupe.up.sql
+- migration — db/migrations/030_grade_group_td2_faq.up.sql (2026-12-14, applied): adds the missing `grade_group_map` row `td 2(faq)` → `faq_local` for the one 2026-09-17 "TD 2 (FAQ)" backfill row so `test_every_grade_in_prices_has_a_group` passes; idempotent (`ON CONFLICT DO NOTHING`), reset by its `.down.sql`. Resolves deferred-work D2 (traceability only; no code change).

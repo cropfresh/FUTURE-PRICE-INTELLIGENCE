@@ -220,6 +220,23 @@ class DailyJobCanonicalQueryTests(unittest.TestCase):
         self.assertGreater(len(got), 0)
         self.assertLessEqual(len(got), want)
 
+    def test_run_wires_health_and_reconciliation_hooks(self):
+        """The daily job is the only writer of the ops rows behind /admin/health;
+        if a hook is dropped the payload silently stops updating (code review
+        2026-12-15, finding F2). Pin the wiring by source."""
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parents[1] / "scripts" / "daily_job.py"
+        src = path.read_text()
+        for needle in (
+            "record_field_population(conn)",
+            "check_and_alert(conn)",
+            "REFRESH MATERIALIZED VIEW CONCURRENTLY",
+            "continuity_indicator(conn)",
+            "reconcile.check_and_alert(conn)",
+        ):
+            self.assertIn(needle, src)
+
 
 
 if __name__ == "__main__":

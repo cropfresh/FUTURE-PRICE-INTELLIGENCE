@@ -2,6 +2,19 @@
 
 Working rules for AI agents and contributors in this repository.
 
+## 0. Data source — non-negotiable (2026-12-16)
+
+Every read, build, test, backtest, training run and forecast uses **only the permanent CropFresh database**, `postgres://cropfresh@127.0.0.1:5433/market_intel` on the durable `pgdata/` cluster. It holds the full 2020–2026 archive — 2020-01-01 up to the present (31,861,955 `mandi_prices` rows, max `arrival_date` 2026-12-16, checked 2026-12-16).
+
+- **Never** use any other database, connection string, seed file, fixture, sample, mock, synthetic, truncated or external source for reads, builds, evaluation or training. The compose `db` service (port 5432) and `scripts/ci_seed.py` are throwaway dev/CI scaffolding only — never a training, backtest or evaluation source.
+- **Preflight before any data work** — run and confirm the output starts with `market_intel|2020-01-01|`:
+
+  `psql "postgres://cropfresh@127.0.0.1:5433/market_intel" -Atc "select current_database(), min(arrival_date), max(arrival_date), count(*) from market_intel.mandi_prices"`
+
+  If the connection fails, `current_database()` is not `market_intel`, `min(arrival_date)` is not `2020-01-01`, or the range/count does not match the live archive, stop — do not substitute another database or dataset.
+- **Train on that database's data only** — no truncated or synthetic training window (also §6 rule 7).
+- If a task appears to need a different database or dataset, stop and ask the user in writing.
+
 ## 1. Source of truth
 
 The canonical documentation lives in `docs/market-intelligence/`:
@@ -56,6 +69,7 @@ Before starting work on a task:
 4. Secrets (e.g. the data.gov.in API key, `POSTGRES_PASSWORD`, `MINIO_ROOT_PASSWORD`, `ADMIN_API_TOKEN`) come from environment variables / `.env`, never code and never inline in `docker-compose.yml` (FPI-003 interpolates them). Dev-only credentials must be clearly named as such (e.g. `cropfresh-dev-only`).
 5. `/admin/*` mutating endpoints require the `X-Admin-Token` header matching `ADMIN_API_TOKEN` (implemented 2026-11-20, fail-closed 503 when unset); `/admin/health` stays public and returns only aggregates.
 6. Farmer-facing views must render on low-end phones and low bandwidth; forecast payloads are JSON capped at a 30-day horizon.
+7. **One database, one training window (2026-12-16) — see §0.** All reads, builds, tests and model training use only the permanent CropFresh database — `postgres://cropfresh@127.0.0.1:5433/market_intel` on the durable `pgdata/` cluster — which holds the full 2020–2026 archive (2020-01-01 up to the present; 31,861,955 `mandi_prices` rows, max `arrival_date` 2026-12-16). Never read from, restore into, or train on any other database, seed file, fixture or external source; train on that database's data only — no truncated or synthetic training window.
 
 ## 7. Real stack (as implemented)
 
@@ -66,6 +80,8 @@ Before starting work on a task:
 - **Scheduling:** the compose `scheduler` service runs `services/forecast/scripts/scheduler.py` from the API image at 22:00 IST (`FPI_RUN_HOUR_IST`; 22:00 because data.gov.in resets its snapshot at ~08:30 IST and only holds the current day); on the dev laptop `deploy/local/fpi-cron.sh` is installed in cron (daily 22:00, backup 02:00, healthcheck every 15 min, `@reboot catchup` for missed runs) against the `pgdata/` cluster
 - **Accuracy:** `forecast_evaluations` scores stored forecasts against the reported daily aggregate; `db/init/012_forecast_accuracy.sql` adds the idempotent unique index and the `backtests.v_forecast_*` MAPE/MAE views; `scripts/accuracy_report.py` prints the per-commodity table (also appended to the daily log)
 - **Ops (FPI-003):** failures/data-gap alerts land in `job_alerts` and surface at `GET /admin/health`; DB backups via `services/forecast/scripts/backup.sh`
+- **Reconciliation (REQ-08, story 1.4):** `app/phase2/reconcile.py` measures daily whether the data-quality mart, the aggregate store and the gap ledger still explain the canonical row count; `market_intel.reconciliation_log` keeps one row per run and `/admin/health` serves the latest as `reconciliation`. Nonzero differences are alerted, never hidden (the aggregate store is repointed in story 1.5's rebuild)
+- **Read guard (REQ-10, story 1.4):** API connections use `connect(canonical_only=True)` (`app/canonical.py`), which refuses any `mandi_prices` reference not qualified as `market_intel.mandi_prices` (503 `LEGACY_READ_REFUSED`); ingest endpoints opt out with `canonical_only=False` because ingestion deliberately reads the legacy table
 - Redis and MLflow are planned but not implemented (see `01-TECH-STACK.md`).
 
 ## 8. Rule 15 — Documentation map
