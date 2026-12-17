@@ -1,6 +1,6 @@
 fastapi==0.168.*
 uvicorn[standard]==0.32.*
-psycopg[binary]==3.2.*
+psycopg[binary]==3.3.*
 httpx==0.29.*
 python-multipart>=0.0.34
 boto3>=1.34
