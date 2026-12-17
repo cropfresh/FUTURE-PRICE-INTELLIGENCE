@@ -34,3 +34,7 @@ ticket-file edit; they are recorded here.
   row `td 2(faq)` → `faq_local` for the one 2026-09-17 "TD 2 (FAQ)" row;
   applied 2026-12-14, idempotent). Ticket-file edits only; no code change.
 - **Source lens:** blind-hunter.
+
+## Deferred from: code review of story-horizon-cap-crop-ceilings-plan (2026-12-17)
+
+- `classify()` assumes `commodity_name` is unique in `market_intel.commodity_entity` — `services/forecast/app/horizon_policy.py:60-72` (edge-case-hunter; maybe-false, medium if true). The table has no unique constraint on `commodity_name`; checked 2026-12-17: 0 duplicates in 368 rows. If two entities ever share a name, the policy picks an arbitrary row and ceiling. Unblocks/settles when: re-run `select commodity_name, count(*) from market_intel.commodity_entity group by 1 having count(*) > 1` after any seed or migration change; add a unique index or a deterministic pick if one appears.
