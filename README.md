@@ -60,12 +60,15 @@ psql "postgres://cropfresh@127.0.0.1:5433/market_intel" -Atc "select current_dat
 
 ```bash
 cd services/forecast
-.venv/bin/python -m unittest discover -s tests -t .
+pip install -r requirements-dev.txt            # runtime deps + pytest
+.venv/bin/python -m pytest -q                  # full suite against the permanent database
+.venv/bin/python -m pytest -m "not live" -q    # what CI runs; tests marked `live` need the permanent DB
 ```
 
 The integration tests expect a populated database (Phase 1 masters, aggregates,
-`model_selection` and stored forecasts). CI starts from an empty Postgres and
-seeds a deterministic fixture before running the suite:
+`model_selection` and stored forecasts). CI starts from an empty Postgres,
+applies `db/init/*.sql` and `scripts/sql/001_create_market_intel_schema.sql`,
+and seeds a deterministic fixture before running the suite:
 
 ```bash
 cd services/forecast
@@ -74,7 +77,8 @@ DATABASE_URL=postgres://... python scripts/ci_seed.py
 
 `ci_seed.py` is for throwaway/CI databases only: it refuses to run when
 `mandi_prices` already has rows unless `--force` is passed, and it only removes
-rows it created itself (`source = 'ci-seed-only'`).
+rows it created itself (`source = 'ci-seed-only'`, and the canonical mirror in
+`market_intel.mandi_prices` with `source_file = 'ci-seed-only'`).
 
 ## Run the daily import (manual catch-up)
 
@@ -230,6 +234,12 @@ For a cloud VM (Nirvana Labs, single VM, HTTPS, PostgreSQL 18 restore,
 nightly backups, cost comparison), see
 `docs/forecast/cloud-deployment-nirvana.md`; the ready-to-use overlay,
 Caddyfile, env template and scripts live in `deploy/nirvana/`.
+
+## CI and CD
+
+- **CI** (`.github/workflows/ci.yml`, PRs and pushes to `main`): `forecast-tests` builds a fresh Postgres from `db/init/*.sql` + `scripts/sql/001_create_market_intel_schema.sql`, seeds `scripts/ci_seed.py`, and runs `python -m pytest tests -m "not live"`; `dashboard-build` runs `npm ci && npm run build`; `compose-and-dockerfile-lint` parses every workflow, runs `docker compose config` and hadolint on both Dockerfiles.
+- **CD** (`.github/workflows/cd.yml`): after `ci` passes on `main`, builds and pushes `ghcr.io/cropfresh/fpi-api` and `ghcr.io/cropfresh/fpi-dashboard` tagged `main` and immutable `sha-<12>`. Pushing a `v*` tag reruns the full `ci` workflow, pushes `<version>` + `sha-<12>` images and creates a GitHub release with generated notes.
+- **Rollback**: redeploy the previous immutable image tag (`sha-<12>`), or `git revert <sha>` on `main` (CD then republishes `main` + a new `sha-<12>`). The `main-protection` ruleset blocks force-pushes and branch deletion; PR gating with required checks can be enabled on the ruleset when work moves to pull requests.
 
 ## Database schema
 
