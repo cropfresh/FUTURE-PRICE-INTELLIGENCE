@@ -40,3 +40,8 @@ backups/
 services/dashboard/e2e-market-*.png
 # training/gap-ledger run state and logs (local scratch)
 .fpi-scratch/
+# local AI-assistant tooling and vendored skills (not part of the project)
+.agents/
+.claude/
+.commandcode/
+_bmad/
