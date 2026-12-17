@@ -86,7 +86,7 @@ Before starting work on a task:
 - **Ops (FPI-003):** failures/data-gap alerts land in `job_alerts` and surface at `GET /admin/health`; DB backups via `services/forecast/scripts/backup.sh`
 - **Reconciliation (REQ-08, story 1.4):** `app/phase2/reconcile.py` measures daily whether the data-quality mart, the aggregate store and the gap ledger still explain the canonical row count; `market_intel.reconciliation_log` keeps one row per run and `/admin/health` serves the latest as `reconciliation`. Nonzero differences are alerted, never hidden (story 1.5 repointed the Phase 1 masters/DQ/aggregate builders to `market_intel.mandi_prices`; the aggregate store rebuild itself is the gated `services/forecast/scripts/rebuild_aggregates.py --apply`, dry-run by default)
 - **Read guard (REQ-10, story 1.4):** API connections use `connect(canonical_only=True)` (`app/canonical.py`), which refuses any `mandi_prices` reference not qualified as `market_intel.mandi_prices` (503 `LEGACY_READ_REFUSED`); ingest endpoints opt out with `canonical_only=False` because ingestion deliberately reads the legacy table
-- **CI/CD (2026-12-17):** `.github/workflows/ci.yml` — `forecast-tests` (fresh CI Postgres from `db/init/*.sql` + `scripts/sql/001_create_market_intel_schema.sql`, seeded by `scripts/ci_seed.py` which mirrors rows into `market_intel.mandi_prices`, then `python -m pytest tests -m "not live"` with pytest from `services/forecast/requirements-dev.txt`), `dashboard-build`, `compose-and-dockerfile-lint`; `.github/workflows/cd.yml` — builds/pushes `ghcr.io/cropfresh/fpi-api` + `ghcr.io/cropfresh/fpi-dashboard` after a green `ci` on `main` (`main`, `sha-<12>`) and on `v*` tags (`<version>`, `sha-<12>`, gated by `ci` via `workflow_call`) plus a GitHub release; `main` ruleset blocks force-push and deletion (no PR gate — the solo maintainer pushes to `main`)
+- **CI/CD (2026-12-17):** `.github/workflows/ci.yml` — `forecast-tests` (fresh CI Postgres from `db/init/*.sql` + `scripts/sql/001_create_market_intel_schema.sql`, seeded by `scripts/ci_seed.py` which mirrors rows into `market_intel.mandi_prices`, then `python -m pytest tests -m "not live"` with pytest from `services/forecast/requirements-dev.txt`), `dashboard-build`, `compose-and-dockerfile-lint`; `.github/workflows/cd.yml` — builds/pushes `ghcr.io/cropfresh/fpi-api` + `ghcr.io/cropfresh/fpi-dashboard` after a green `ci` on `main` (`main`, `sha-<12>`) and on `v*` tags (`<version>`, `sha-<12>`, gated by `ci` via `workflow_call`) plus a GitHub release; `main` ruleset blocks force-push/deletion and requires a reviewed PR with green checks (see §10); `v*` tags are admin-only and releases wait on the `release` environment reviewer
 - Redis and MLflow are planned but not implemented (see `01-TECH-STACK.md`).
 
 ## 8. Rule 15 — Documentation map
@@ -107,3 +107,25 @@ Finish every task with a report containing, in order:
 3. **Open questions** — anything ambiguous, blocked, or left for a decision.
 4. **Conflicts** — plan/doc conflicts found and how they were resolved (§4).
 5. **Docs updated** — confirmation of which of the Rule 15 documents were touched or why none were.
+
+## 10. GitHub protection rules — never ignore (2026-12-17)
+
+**STATUS:** APPROVED - implemented
+**LAST UPDATED:** 2026-12-17
+**STATUS EVIDENCE:** 2026-12-17 — ruleset `main-protection` (PR + Code Owners review, required checks `forecast-tests`/`dashboard-build`/`compose-and-dockerfile-lint`, linear history, CodeQL, no force-push/deletion), ruleset `release-tags` (`v*` creation admin-only), environment `release` requires a reviewer, Actions `selected` + SHA-pinned, CodeQL default setup on. Re-check: `gh api repos/cropfresh/FUTURE-PRICE-INTELLIGENCE/rules/branches/main`.
+
+The GitHub repository enforces the protections below. A coding agent must NEVER
+ignore, bypass, weaken or work around them — they apply to every push and every
+change to a workflow, ruleset or repository setting:
+
+1. **Never push directly to `main`.** Every change (code, docs, workflows) lands through a pull request that passes the required checks: `forecast-tests`, `dashboard-build`, `compose-and-dockerfile-lint`, plus the CodeQL check.
+2. **Never force-push, never delete `main`, never rewrite shared history.**
+3. **Never create, move or delete a `v*` release tag** unless the user explicitly asks for a release. Tags are admin-only and the release job waits on the `release` environment reviewer.
+4. **Never weaken CI or protection.** Do not remove or rename a job in `ci.yml`, lower permissions, disable a check, edit `.github/workflows/*` to make a failing check pass, unpin an action, or change a ruleset/environment to unblock a merge. Fix the failure; if a test looks wrong, stop and report it.
+5. **Never use the admin bypass** (`gh pr merge --admin`, direct API commit to `main`) unless the user explicitly approves that exact merge; report every bypass in the end-of-task report.
+6. **Never disable security features** — CodeQL, dependency review, Dependabot alerts, secret scanning push protection.
+7. **Never commit secrets.** `.env` stays ignored; the data.gov.in key, database and admin tokens live only in environment variables.
+8. **Actions stay pinned to full commit SHAs**; only allowlisted GitHub and verified-vendor actions run (`allowed_actions: selected`). A new action needs the user's approval before it is added.
+9. **Merges are squash-only with a conventional-commit title** (`feat:`, `fix:`, `chore:`, `docs:`, `ci:`).
+
+When a rule blocks you, stop and ask the user in writing; do not route around it.

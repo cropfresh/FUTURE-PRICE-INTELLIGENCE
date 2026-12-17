@@ -283,6 +283,18 @@ and size-checked. `restore.sh` resets only the `public` schema, so a multi-schem
 dump (`features`, `backtests`) needs the clean whole-database restore in
 `docs/forecast/cloud-deployment-nirvana.md` §7.3, not `restore.sh`.
 
+## Contributing and branch protection
+
+`main` is protected (AGENTS.md §10): every change lands through a pull
+request with green required checks (`forecast-tests`, `dashboard-build`,
+`compose-and-dockerfile-lint`) and a code-owner review, squashed on merge
+with the branch auto-deleted. `v*` release tags are admin-only and tag
+releases wait on the `release` environment reviewer. CI actions are
+SHA-pinned and allowlisted, and CodeQL + dependency review scan every PR.
+
+Flow: branch → PR against `main` → checks + review → squash merge. Never
+push directly to `main`, force-push, or push a `v*` tag from a work branch.
+
 ## Known limitations
 
 See `docs/forecast/known_limitations.md` — notably the unfillable

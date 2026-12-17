@@ -1,0 +1,19 @@
+# Groups the auto-generated notes of `v*` releases (cd.yml `release` job).
+changelog:
+  categories:
+    - title: Features
+      labels:
+        - type/feature
+        - enhancement
+    - title: Bug fixes
+      labels:
+        - type/bug
+    - title: Maintenance
+      labels:
+        - type/chore
+        - type/docs
+        - documentation
+        - dependencies
+    - title: Other changes
+      labels:
+        - "*"

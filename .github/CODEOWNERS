@@ -1,2 +1,3 @@
-# Default owner for everything in the repository.
-* @cropfresh
+# Default owners for everything in the repository. Either account can
+# approve a PR; the ruleset requires one Code Owners review on `main`.
+* @cropfresh @shrikantha-m
