@@ -92,31 +92,31 @@ def trailing_outlier_days(rows, window_days=WINDOW_DAYS, z_thresh=Z_THRESH,
 
 
 def _filter(commodity):
-    return " AND mp.commodity = %s" if commodity else (commodity,)
+    return " AND mp.commodity_name = %s" if commodity else (commodity,)
 
 
 def refresh_outlier_flags(conn, commodity=None):
     """Recompute t_outlier_days (temp): (commodity_id, mandi_id, price_date)."""
-    extra = " AND mp.commodity = %s" if commodity else ""
+    extra = " AND mp.commodity_name = %s" if commodity else ""
     params = (commodity,) if commodity else ()
     with conn.cursor() as cur:
         cur.execute("CREATE TEMP TABLE IF NOT EXISTS t_outlier_days ("
                     "commodity_id integer, mandi_id integer, price_date date, "
                     "PRIMARY KEY (commodity_id, mandi_id, price_date))")
         cur.execute("TRUNCATE t_outlier_days")
-        cur.execute("SELECT state FROM mandi_prices WHERE state IS NOT NULL"
-                    + (" AND commodity = %s" if commodity else "") + " GROUP BY 1",
+        cur.execute("SELECT state_name FROM market_intel.mandi_prices WHERE state_name IS NOT NULL"
+                    + (" AND commodity_name = %s" if commodity else "") + " GROUP BY 1",
                     params)
         states = [r[0] for r in cur.fetchall()]
         for state in states:
             cur.execute(
                 "SELECT ca.commodity_id, mm.mandi_id, mp.arrival_date, mp.modal_price "
-                "FROM mandi_prices mp "
-                "JOIN commodity_alias ca ON ca.raw_name = mp.commodity "
-                "JOIN state_master sm ON sm.state_norm = fpi_norm(mp.state) "
+                "FROM market_intel.mandi_prices mp "
+                "JOIN commodity_alias ca ON ca.raw_name = mp.commodity_name "
+                "JOIN state_master sm ON sm.state_norm = fpi_norm(mp.state_name) "
                 "JOIN mandi_master mm ON mm.state_id = sm.state_id "
-                "  AND mm.mandi_norm = fpi_norm(mp.mandi) "
-                "WHERE mp.state = %s AND mp.modal_price IS NOT NULL" + extra +
+                "  AND mm.mandi_norm = fpi_norm(mp.market_name) "
+                "WHERE mp.state_name = %s AND mp.modal_price IS NOT NULL" + extra +
                 " ORDER BY 1, 2, 3", (state, *params))
             pairs = defaultdict(list)
             for cid, mid, d, v in cur.fetchall():
@@ -158,18 +158,18 @@ _PAIR_STATS_SQL = (
     "FROM (SELECT mp.*, ca.commodity_id, mm.mandi_id, mm.state_id AS state_id2, "
     "      count(*) OVER (PARTITION BY ca.commodity_id, mm.mandi_id, mp.arrival_date, "
     "                     mp.variety, mp.grade) AS key_c "
-    "      FROM mandi_prices mp "
-    "      JOIN commodity_alias ca ON ca.raw_name = mp.commodity "
-    "      JOIN state_master sm ON sm.state_norm = fpi_norm(mp.state) "
+    "      FROM market_intel.mandi_prices mp "
+    "      JOIN commodity_alias ca ON ca.raw_name = mp.commodity_name "
+    "      JOIN state_master sm ON sm.state_norm = fpi_norm(mp.state_name) "
     "      JOIN mandi_master mm ON mm.state_id = sm.state_id "
-    "        AND mm.mandi_norm = fpi_norm(mp.mandi) "
+    "        AND mm.mandi_norm = fpi_norm(mp.market_name) "
     "      WHERE true{f}) mp "
     "GROUP BY commodity_id, mandi_id"
 )
 
 
 def run(conn, commodity=None):
-    extra = " AND mp.commodity = %s" if commodity else ""
+    extra = " AND mp.commodity_name = %s" if commodity else ""
     params = (commodity,) if commodity else ()
     if not _outlier_temp_ready(conn):
         refresh_outlier_flags(conn, commodity)
@@ -193,23 +193,23 @@ def run(conn, commodity=None):
                 "UPDATE commodity_mandi_data_quality dq SET unit_mismatch = true "
                 "FROM (SELECT c.commodity_id, c.gmed, p.mandi_id, p.med FROM "
                 " (SELECT commodity_id, percentile_cont(0.5) WITHIN GROUP "
-                "  (ORDER BY modal_price) gmed FROM mandi_prices mp "
-                "  JOIN commodity_alias ca ON ca.raw_name = mp.commodity "
+                "  (ORDER BY modal_price) gmed FROM market_intel.mandi_prices mp "
+                "  JOIN commodity_alias ca ON ca.raw_name = mp.commodity_name "
                 "  WHERE mp.modal_price > 0" + extra + " GROUP BY 1) c "
                 " JOIN (SELECT ca.commodity_id, mm.mandi_id, "
                 "  percentile_cont(0.5) WITHIN GROUP (ORDER BY modal_price) med "
-                "  FROM mandi_prices mp "
-                "  JOIN commodity_alias ca ON ca.raw_name = mp.commodity "
-                "  JOIN state_master sm ON sm.state_norm = fpi_norm(mp.state) "
+                "  FROM market_intel.mandi_prices mp "
+                "  JOIN commodity_alias ca ON ca.raw_name = mp.commodity_name "
+                "  JOIN state_master sm ON sm.state_norm = fpi_norm(mp.state_name) "
                 "  JOIN mandi_master mm ON mm.state_id = sm.state_id "
-                "    AND mm.mandi_norm = fpi_norm(mp.mandi) "
+                "    AND mm.mandi_norm = fpi_norm(mp.market_name) "
                 "  WHERE mp.modal_price > 0" + extra + " GROUP BY 1, 2) p "
                 " USING (commodity_id)) u "
                 "WHERE dq.commodity_id = u.commodity_id AND dq.mandi_id = u.mandi_id "
                 "AND u.med > 0 AND u.gmed > 0 "
                 "AND (u.med > 10 * u.gmed OR u.med < 0.1 * u.gmed)", params)
             # Stale / thin flags and the score, computed with compute_score().
-            cur.execute("SELECT max(arrival_date) FROM mandi_prices")
+            cur.execute("SELECT max(arrival_date) FROM market_intel.mandi_prices")
             gmax = cur.fetchone()[0]
             cur.execute("SELECT commodity_id, mandi_id, missing_day_pct, total_observations, "
                         "expected_days, dup_rows, nonpositive_rows, missing_component_rows, "

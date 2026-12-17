@@ -1,8 +1,8 @@
 # Horizon policy and calibrated gates
 
-**STATUS:** APPROVED (documents only) — policy specification for Phase D; not yet implemented.
-**LAST UPDATED:** 2026-12-14
-**STATUS EVIDENCE:** 2026-12-14 — current behaviour read from `services/forecast/app/config.py` (`FPI_HORIZON_DAYS` bounded 1–30), `services/forecast/app/main.py` (`/api/v1/forecasts` query `le=30`), and `services/forecast/tests/test_phase_b.py:23-24` (asserts ≤ 30). No code changed by this document.
+**STATUS:** APPROVED - implemented (story 4.1 only; floors, config and doc alignment remain story 4.2)
+**LAST UPDATED:** 2026-12-16
+**STATUS EVIDENCE:** 2026-12-16 — story 4.1 landed: `services/forecast/app/horizon_policy.py` (180-day cap, supported horizons, crop-class ceilings from `market_intel.commodity_entity`, 25% perishable error ceiling from `backtests.v_forecast_accuracy_by_commodity`) wired into `GET /api/v1/market/forecast`; `pytest services/forecast/tests/test_market_api.py -k horizon -q` → 8 passed (16 deselected). `config.FPI_HORIZON_DAYS` (1–30), `/api/v1/crop-view`, `/api/v1/forecasts` and `test_phase_b.py:23-24` unchanged — story 4.2.
 
 Companion to `initiative-fpi-multihorizon.md` (REQ-20…REQ-31, OKR-1).
 

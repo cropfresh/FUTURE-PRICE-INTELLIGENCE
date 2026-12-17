@@ -1,4 +1,4 @@
-"""Build Phase 1 master tables from mandi_prices (additive, idempotent).
+"""Build Phase 1 master tables from the canonical price store (additive, idempotent).
 
 Rebuilds state_master, district_master, commodity_master (+ commodity_alias)
 and mandi_master (coordinates from mandi_geo, is_active derived). Raw data is
@@ -21,9 +21,10 @@ def _rows(cur, sql, params=()):
 
 
 def build_state_master(cur, commodity=None):
-    sql = "SELECT mp.state, count(*) FROM mandi_prices mp WHERE mp.state IS NOT NULL"
+    sql = ("SELECT mp.state_name, count(*) FROM market_intel.mandi_prices mp "
+           "WHERE mp.state_name IS NOT NULL")
     if commodity:
-        sql += " AND mp.commodity = %s"
+        sql += " AND mp.commodity_name = %s"
     sql += " GROUP BY 1"
     for raw, _cnt in _rows(cur, sql, (commodity,) if commodity else ()):
         name = canonical_state(raw)
@@ -35,10 +36,10 @@ def build_state_master(cur, commodity=None):
 
 
 def build_district_master(cur, commodity=None):
-    sql = ("SELECT mp.state, mp.district, count(*) FROM mandi_prices mp "
-           "WHERE mp.state IS NOT NULL AND mp.district IS NOT NULL")
+    sql = ("SELECT mp.state_name, mp.district_name, count(*) FROM market_intel.mandi_prices mp "
+           "WHERE mp.state_name IS NOT NULL AND mp.district_name IS NOT NULL")
     if commodity:
-        sql += " AND mp.commodity = %s"
+        sql += " AND mp.commodity_name = %s"
     sql += " GROUP BY 1, 2"
     state_ids = dict(_rows(cur, "SELECT state_norm, state_id FROM state_master"))
     for raw_state, raw_district, cnt in _rows(cur, sql, (commodity,) if commodity else ()):
@@ -55,9 +56,9 @@ def build_district_master(cur, commodity=None):
 
 
 def build_commodity_master(cur, commodity=None):
-    sql = "SELECT mp.commodity, count(*) FROM mandi_prices mp WHERE true"
+    sql = "SELECT mp.commodity_name, count(*) FROM market_intel.mandi_prices mp WHERE true"
     if commodity:
-        sql += " AND mp.commodity = %s"
+        sql += " AND mp.commodity_name = %s"
     sql += " GROUP BY 1"
     for norm, variants in group_by_norm(_rows(cur, sql, (commodity,) if commodity else ())).items():
         display = COMMODITY_ALIAS_OVERRIDES.get(norm) or choose_canonical(variants)
@@ -78,10 +79,11 @@ def build_commodity_master(cur, commodity=None):
 
 
 def build_mandi_master(cur, commodity=None):
-    sql = ("SELECT mp.state, mp.mandi, mp.district, count(*) FROM mandi_prices mp "
-           "WHERE mp.state IS NOT NULL AND mp.mandi IS NOT NULL")
+    sql = ("SELECT mp.state_name, mp.market_name, mp.district_name, count(*) "
+           "FROM market_intel.mandi_prices mp "
+           "WHERE mp.state_name IS NOT NULL AND mp.market_name IS NOT NULL")
     if commodity:
-        sql += " AND mp.commodity = %s"
+        sql += " AND mp.commodity_name = %s"
     sql += " GROUP BY 1, 2, 3"
     state_ids = dict(_rows(cur, "SELECT state_norm, state_id FROM state_master"))
     district_ids = {
@@ -121,11 +123,11 @@ def build_mandi_master(cur, commodity=None):
         # a correlated EXISTS here re-scans mandi_prices per mandi_master row.
         cur.execute(
             "WITH window_start AS ("
-            "  SELECT max(arrival_date) AS dmax FROM mandi_prices"
+            "  SELECT max(arrival_date) AS dmax FROM market_intel.mandi_prices"
             "), active AS MATERIALIZED ("
-            "  SELECT DISTINCT fpi_norm(mp.mandi) AS mandi_norm, "
-            "    fpi_norm(mp.state) AS state_norm "
-            "  FROM mandi_prices mp, window_start w "
+            "  SELECT DISTINCT fpi_norm(mp.market_name) AS mandi_norm, "
+            "    fpi_norm(mp.state_name) AS state_norm "
+            "  FROM market_intel.mandi_prices mp, window_start w "
             "  WHERE mp.arrival_date > w.dmax - INTERVAL '%s days'"
             ") "
             "UPDATE mandi_master mm SET is_active = EXISTS ("

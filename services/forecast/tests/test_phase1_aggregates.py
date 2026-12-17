@@ -3,13 +3,17 @@
 Runs the REAL masters/aggregates builders against the REAL dev DB
 (DATABASE_URL, port 5433) inside a throwaway scope: every fixture row uses
 the synthetic commodity 'ZZPhase1Crop' / state 'ZZPhase1State', inserted into
-public.mandi_prices and removed again in tearDownClass. Real rows are only
+market_intel.mandi_prices and removed again in tearDownClass. Real rows are only
 read; the scoped builders touch synthetic ids only (mandi_master coordinate
 enrichment is snapshotted and restored).
 """
+import contextlib
 import datetime as dt
+import io
+import json
 import os
 import unittest
+from unittest import mock
 
 import psycopg
 
@@ -57,9 +61,10 @@ class Phase1AggregateTests(unittest.TestCase):
             cls._mandi_snapshot = cur.fetchall()
             for r in RAW_ROWS:
                 cur.execute(
-                    "INSERT INTO mandi_prices (commodity, mandi, state, district, "
-                    "variety, grade, arrival_date, min_price, max_price, modal_price, "
-                    "source) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+                    "INSERT INTO market_intel.mandi_prices (commodity_name, market_name, "
+                    "state_name, district_name, variety, grade, arrival_date, "
+                    "min_price, max_price, modal_price, source_file) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
                     "'phase1-test-only')", r)
             build_masters.run(cls.conn, COMMODITY)
             build_masters.run(cls.conn, COMMODITY_ALT)
@@ -112,8 +117,8 @@ class Phase1AggregateTests(unittest.TestCase):
                     "(SELECT commodity_id FROM commodity_alias WHERE raw_name LIKE 'ZZPhase1%%')")
         cur.execute("DELETE FROM commodity_master WHERE commodity_norm LIKE 'zzphase1%%'")
         cur.execute("DELETE FROM state_master WHERE state_norm = %s", (STATE.lower(),))
-        cur.execute("DELETE FROM mandi_prices WHERE commodity LIKE 'ZZPhase1%%' "
-                    "OR state = %s", (STATE,))
+        cur.execute("DELETE FROM market_intel.mandi_prices WHERE "
+                    "commodity_name LIKE 'ZZPhase1%%' OR state_name = %s", (STATE,))
 
     def _rows(self, columns, mandi_norm="zzmandia"):
         cols = ", ".join("a." + c.strip() for c in columns.split(","))
@@ -180,6 +185,158 @@ class Phase1AggregateTests(unittest.TestCase):
             by_mandi = dict(cur.fetchall())
         self.assertEqual(by_mandi["zzmandia"], self.did)
         self.assertIsNone(by_mandi["zzmandib"])  # raw rows carry no district
+
+    def test_rebuild_apply_rolls_back_store_writes_on_mismatch(self):
+        from scripts import rebuild_aggregates as rb
+        with self.conn.cursor() as cur:
+            cur.execute("SHOW work_mem")
+            work_mem_before = cur.fetchone()[0]
+            cur.execute("SELECT count(*) FROM daily_mandi_price_aggregates "
+                        "WHERE commodity_id = %s", (self.cid,))
+            fixture_rows = cur.fetchone()[0]
+        self.assertGreater(fixture_rows, 0)
+
+        def fake_aggregates(conn):
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM daily_mandi_price_aggregates "
+                            "WHERE commodity_id = %s", (self.cid,))
+
+        def fake_canonical(conn):  # force the post-check to mismatch
+            _, obs = rb._store_counts(conn)
+            return obs + 1
+
+        with mock.patch.object(rb.build_masters, "run") as m_masters, \
+                mock.patch.object(rb.dq, "run") as m_dq, \
+                mock.patch.object(rb.build_aggregates, "run",
+                                  side_effect=fake_aggregates), \
+                mock.patch.object(rb, "coverage_gaps", return_value={
+                    "commodities": 0, "states": 0, "markets": 0}), \
+                mock.patch.object(rb, "_canonical_count",
+                                  side_effect=fake_canonical), \
+                mock.patch.object(rb, "_analyze") as m_analyze:
+            with self.assertRaises(RuntimeError) as ctx:
+                rb.apply(self.conn, work_mem="77MB")
+        self.assertIn("rolled back", str(ctx.exception))
+        m_masters.assert_called_once()
+        m_dq.assert_called_once()
+        m_analyze.assert_not_called()
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM daily_mandi_price_aggregates "
+                        "WHERE commodity_id = %s", (self.cid,))
+            self.assertEqual(cur.fetchone()[0], fixture_rows)
+            cur.execute("SHOW work_mem")
+            self.assertEqual(cur.fetchone()[0], work_mem_before)
+
+
+class RebuildAggregatesScriptTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.conn = psycopg.connect(DATABASE_URL, autocommit=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.conn.close()
+
+    def test_cli_dry_run_is_default_and_writes_nothing(self):
+        from scripts import rebuild_aggregates as rb
+        buf = io.StringIO()
+        report = {"source": "market_intel.mandi_prices", "canonical_count": 10,
+                  "store_rows": 3, "store_observation_sum": 4, "difference": -6,
+                  "coverage_gaps": {"commodities": 0, "states": 0, "markets": 0}}
+        with mock.patch.object(rb, "preflight",
+                               return_value={"database": "market_intel"}), \
+                mock.patch.object(rb, "measure", return_value=report), \
+                mock.patch.object(rb, "apply",
+                                  side_effect=AssertionError("apply called")), \
+                contextlib.redirect_stdout(buf):
+            rc = rb.main([])
+        self.assertEqual(rc, 0)
+        out = json.loads(buf.getvalue())
+        self.assertTrue(out["dry_run"])
+        self.assertEqual(out["source"], "market_intel.mandi_prices")
+        self.assertEqual(out["canonical_count"], 10)
+
+    def test_cli_apply_passes_work_mem_and_reports(self):
+        from scripts import rebuild_aggregates as rb
+        buf = io.StringIO()
+        with mock.patch.object(rb, "preflight",
+                               return_value={"database": "market_intel"}), \
+                mock.patch.object(rb, "apply", return_value={
+                    "canonical_count": 10, "store_rows": 3,
+                    "store_observation_sum": 10, "difference": 0}) as m_apply, \
+                contextlib.redirect_stdout(buf):
+            rc = rb.main(["--apply", "--work-mem", "256MB"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(m_apply.call_args.kwargs, {"work_mem": "256MB"})
+        out = json.loads(buf.getvalue())
+        self.assertFalse(out["dry_run"])
+        self.assertEqual(out["work_mem"], "256MB")
+        self.assertEqual(out["difference"], 0)
+
+    def test_cli_rejects_invalid_work_mem(self):
+        from scripts import rebuild_aggregates as rb
+        with contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                rb.main(["--work-mem", "1GB; SELECT 1"])
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_apply_refuses_when_coverage_gaps_remain(self):
+        from scripts import rebuild_aggregates as rb
+        with mock.patch.object(rb.build_masters, "run") as m_masters, \
+                mock.patch.object(rb.dq, "run") as m_dq, \
+                mock.patch.object(rb.build_aggregates, "run") as m_agg, \
+                mock.patch.object(rb, "coverage_gaps", return_value={
+                    "commodities": 3, "states": 1, "markets": 0}), \
+                mock.patch.object(rb, "_analyze") as m_analyze:
+            with self.assertRaises(RuntimeError) as ctx:
+                rb.apply(self.conn)
+        self.assertIn("coverage gaps", str(ctx.exception))
+        m_masters.assert_called_once()
+        m_dq.assert_called_once()
+        m_agg.assert_not_called()
+        m_analyze.assert_not_called()
+
+    def test_apply_work_mem_is_transaction_local_and_restored(self):
+        from scripts import rebuild_aggregates as rb
+        with self.conn.cursor() as cur:
+            cur.execute("SHOW work_mem")
+            before_wm = cur.fetchone()[0]
+            cur.execute("SHOW statement_timeout")
+            before_to = cur.fetchone()[0]
+        seen = {}
+        order = []
+
+        def fake_masters(conn):
+            order.append("masters")
+            with conn.cursor() as cur:
+                cur.execute("SHOW work_mem")
+                seen["work_mem"] = cur.fetchone()[0]
+                cur.execute("SHOW statement_timeout")
+                seen["statement_timeout"] = cur.fetchone()[0]
+
+        with mock.patch.object(rb.build_masters, "run",
+                               side_effect=fake_masters), \
+                mock.patch.object(rb.dq, "run",
+                                  side_effect=lambda conn: order.append("dq")), \
+                mock.patch.object(rb.build_aggregates, "run",
+                                  side_effect=lambda conn: order.append("aggregates")), \
+                mock.patch.object(rb, "coverage_gaps", return_value={
+                    "commodities": 0, "states": 0, "markets": 0}), \
+                mock.patch.object(rb, "_canonical_count", return_value=10), \
+                mock.patch.object(rb, "_store_counts", return_value=(3, 10)), \
+                mock.patch.object(rb, "_analyze") as m_analyze:
+            result = rb.apply(self.conn, work_mem="77MB")
+        self.assertEqual(seen["work_mem"], "77MB")
+        self.assertEqual(seen["statement_timeout"], "0")
+        self.assertEqual(order, ["masters", "dq", "aggregates"])
+        self.assertEqual(result["difference"], 0)
+        self.assertEqual(m_analyze.call_count, 1)
+        with self.conn.cursor() as cur:
+            cur.execute("SHOW work_mem")
+            self.assertEqual(cur.fetchone()[0], before_wm)
+            cur.execute("SHOW statement_timeout")
+            self.assertEqual(cur.fetchone()[0], before_to)
 
 
 if __name__ == "__main__":
