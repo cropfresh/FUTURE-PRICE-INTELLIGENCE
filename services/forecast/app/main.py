@@ -1,5 +1,8 @@
 import datetime as dt
+import logging
 import secrets
+
+log = logging.getLogger(__name__)
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Security, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -613,13 +616,15 @@ def health():
                 # (the per-series list stays in the daily job output).
                 continuity = continuity_indicator(conn, detail=False)
             except Exception as e:  # pragma: no cover - surfaced for ops
-                continuity = {"ok": False, "error": str(e)}
+                log.exception("admin health continuity check failed")
+                continuity = {"ok": False, "error": f"{type(e).__name__} (details in server logs)"}
             try:
                 # REQ-08: the latest reconciliation report, read from the log
                 # table — never a count(*) over the canonical store per request.
                 reconciliation = reconcile.latest(conn)
             except Exception as e:  # pragma: no cover - surfaced for ops
-                reconciliation = {"ok": False, "error": str(e)}
+                log.exception("admin health reconciliation read failed")
+                reconciliation = {"ok": False, "error": f"{type(e).__name__} (details in server logs)"}
             cur.execute("""SELECT created_at, job, severity, message
                            FROM job_alerts ORDER BY id DESC LIMIT 5""")
             recent_alerts = [
@@ -636,7 +641,8 @@ def health():
             "recent_alerts": recent_alerts,
         }
     except Exception as e:  # pragma: no cover - surfaced for ops
-        db = {"ok": False, "error": str(e)}
+        log.exception("admin health db check failed")
+        db = {"ok": False, "error": f"{type(e).__name__} (details in server logs)"}
     return {"status": "ok", "time": dt.datetime.now().isoformat(), "db": db}
 
 
