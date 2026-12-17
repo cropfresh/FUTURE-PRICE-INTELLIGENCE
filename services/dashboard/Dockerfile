@@ -1,6 +1,6 @@
 # CropFresh FPI dashboard — Next.js standalone build.
 # Base pinned by tag; pin by digest when cutting a release.
-FROM node:22-alpine AS builder
+FROM node:25-alpine AS builder
 
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -8,7 +8,7 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM node:22-alpine
+FROM node:25-alpine
 
 LABEL org.opencontainers.image.title="cropfresh-fpi-dashboard" \
       org.opencontainers.image.description="CropFresh price dashboard (FPI-003)"
