@@ -13,7 +13,8 @@ updates:
     schedule:
       interval: weekly
     groups:
-      python:
+      minor-patch:
+        update-types: [minor, patch]
         patterns: ["*"]
 
   - package-ecosystem: npm
@@ -21,15 +22,24 @@ updates:
     schedule:
       interval: weekly
     groups:
-      node:
+      minor-patch:
+        update-types: [minor, patch]
         patterns: ["*"]
 
+  # Base image majors (python, node LTS line, alpine) are deliberate manual
+  # upgrades: odd Node releases are non-LTS and a major drift breaks the build.
   - package-ecosystem: docker
     directory: /services/forecast
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker
     directory: /services/dashboard
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
