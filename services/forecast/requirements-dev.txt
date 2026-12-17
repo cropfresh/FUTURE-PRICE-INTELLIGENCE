@@ -1,0 +1,3 @@
+-r requirements.txt
+# Test-only dependencies; the production image installs requirements.txt only.
+pytest==9.*

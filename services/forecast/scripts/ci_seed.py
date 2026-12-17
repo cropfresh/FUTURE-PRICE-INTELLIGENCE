@@ -117,6 +117,21 @@ def _insert_prices(cur, rows):
            ON CONFLICT DO NOTHING""",
         rows,
     )
+    # Mirror into the canonical store: daily_job.top_commodities and the
+    # accuracy views read market_intel.mandi_prices, which scripts/sql/001
+    # creates just before the seed runs. (commodity, mandi, state, district,
+    # arrival_date, min, max, modal, source) ->
+    # (commodity_name, market_name, state_name, district_name, ...).
+    cur.executemany(
+        """INSERT INTO market_intel.mandi_prices
+               (state_name, district_name, market_name, commodity_name,
+                variety, grade, arrival_date, min_price, max_price,
+                modal_price, source_file)
+           VALUES (%s, %s, %s, %s, NULL, NULL, %s, %s, %s, %s, %s)
+           ON CONFLICT DO NOTHING""",
+        [(r[2], r[3], r[1], r[0], r[4], r[5], r[6], r[7], SOURCE)
+         for r in rows],
+    )
 
 
 def _insert_geo(cur, mandi, state, district, lat, lon):
@@ -158,6 +173,8 @@ def seed(conn):
         # and price_forecasts keys on generated_at, so plain ON CONFLICT is
         # not enough to keep the fixture idempotent.
         cur.execute("DELETE FROM mandi_prices WHERE source = %s", (SOURCE,))
+        cur.execute("DELETE FROM market_intel.mandi_prices WHERE source_file = %s",
+                    (SOURCE,))
         cur.execute("DELETE FROM futures_prices WHERE source = %s", (SOURCE,))
         cur.execute("DELETE FROM price_forecasts WHERE model_version = 'ci-seed'")
 
