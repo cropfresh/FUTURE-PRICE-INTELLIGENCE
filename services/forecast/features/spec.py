@@ -26,11 +26,24 @@ Consequences encoded below:
   and mandi geometry are published in advance (seeded tables).
 - Arrivals are read from daily_mandi_price_aggregates.arrival_quantity;
   this feed carries none, so columns stay NULL with an explicit missing
-  flag rather than fabricated values. Weather has no upstream source at
-  all yet: NULL columns and flags (NULL = unknown, never known-clear).
+  flag rather than fabricated values.
+- Weather is read from features.weather_daily at obs_date <= T-1 (the
+  district row wins when one exists, else the state row of the mandi's
+  state); seasonal cumulatives come from features.v_weather_seasonal as of
+  the latest obs_date <= T-1, anomalies only from strictly prior years.
+  Columns with no agreed source or threshold (rh_mean_pct, rain_growing_mm,
+  rain_harvest_mm, extreme_rain_flag, extreme_heat_flag) stay NULL.
+- Futures are read from features.futures_daily through the explicit
+  features.futures_commodity_map code map, at trade_date <= T-1 only; an
+  unmapped commodity gets futures_present = false and NULL columns.
 """
 
-FEATURE_VERSION = "v3"
+FEATURE_VERSION = "v4"
+
+# Origin lag for every price/weather/futures source (REQ-19): a feature row
+# for origin T may only carry source dates <= T - AS_OF_LAG_DAYS. The build
+# reads with this lag and the leakage gate audits what it read against it.
+AS_OF_LAG_DAYS = 1
 
 # A feature row at price_date = T may read source rows with
 # arrival_date <= T - AS_OF_LAG. 1 = features never see the label's own day.
@@ -316,15 +329,39 @@ def _arrivals():
 def _weather():
     return [
         _g("rain_7d_mm", "weather", "double precision",
-           "Cumulative rainfall over [T-7d, T-1]. Dormant: no upstream source yet.", "T-1",
-           "NULL until a weather source is connected"),
+           "Cumulative rainfall over [T-7d, T-1] from features.weather_daily "
+           "(district row when present, else the state row).", "T-1",
+           "NULL when no weather observation falls in the window; never filled"),
         _g("rain_30d_mm", "weather", "double precision",
-           "Cumulative rainfall over [T-30d, T-1]. Dormant.", "T-1",
-           "NULL until a weather source is connected"),
-        _g("tmax_c", "weather", "double precision", "Daily max temperature. Dormant.", "T-1",
-           "NULL until a weather source is connected"),
-        _g("tmin_c", "weather", "double precision", "Daily min temperature. Dormant.", "T-1",
-           "NULL until a weather source is connected"),
+           "Cumulative rainfall over [T-30d, T-1] from features.weather_daily "
+           "(district row when present, else the state row).", "T-1",
+           "NULL when no weather observation falls in the window; never filled"),
+        _g("tmax_c", "weather", "double precision",
+           "Latest daily max temperature at obs_date <= T-1 from "
+           "features.weather_daily (district row when present, else state).", "T-1",
+           "NULL when no weather observation exists at or before T-1; never filled"),
+        _g("tmin_c", "weather", "double precision",
+           "Latest daily min temperature at obs_date <= T-1 from "
+           "features.weather_daily (district row when present, else state).", "T-1",
+           "NULL when no weather observation exists at or before T-1; never filled"),
+        _g("rain_cum_year_mm", "weather", "double precision",
+           "Calendar-year-to-date cumulative rainfall from features.v_weather_seasonal "
+           "at the latest obs_date <= T-1.", "T-1",
+           "NULL when no weather observation exists at or before T-1; never filled"),
+        _g("rain_cum_monsoon_mm", "weather", "double precision",
+           "Monsoon-season-to-date (Jun-Sep) cumulative rainfall from "
+           "features.v_weather_seasonal at the latest obs_date <= T-1.", "T-1",
+           "NULL when no weather observation exists at or before T-1; never filled"),
+        _g("rain_cum_anomaly_pct", "weather", "double precision",
+           "(season-to-date monsoon cumulative rainfall at obs_date <= T-1 / mean "
+           "of the same month-day cumulative over strictly prior years - 1) * 100.", "T-1",
+           "NULL when no prior year covers the same month-day or the current year "
+           "has no observation at or before T-1"),
+        _g("temp_cum_anomaly_c", "weather", "double precision",
+           "(mean temp_max_c from monsoon onset to obs_date <= T-1 - mean over the "
+           "same window in strictly prior years), in degrees C.", "T-1",
+           "NULL when no prior year covers the same window or the current year "
+           "has no observation at or before T-1"),
         _g("rh_mean_pct", "weather", "double precision", "Mean relative humidity. Dormant.", "T-1",
            "NULL until a weather source is connected"),
         _g("rain_growing_mm", "weather", "double precision",
@@ -342,6 +379,33 @@ def _weather():
         _g("extreme_heat_flag", "weather", "boolean",
            "Extreme heat event near T. NULL while dormant.", "T-1",
            "NULL until a weather source is connected"),
+    ]
+
+
+def _futures():
+    return [
+        _g("futures_present", "futures", "boolean",
+           "True iff the row's commodity has a mapped futures series in "
+           "features.futures_daily with a trade_date <= T-1.", "T-1",
+           "always computed; false when unmapped or no trade_date <= T-1"),
+        _g("futures_last_price", "futures", "numeric",
+           "Nearest-expiry contract price on the latest trade_date <= T-1 "
+           "(features.futures_daily via features.futures_commodity_map).", "T-1",
+           "NULL when no mapped futures trade_date exists at or before T-1; "
+           "never substituted from another commodity"),
+        _g("futures_days_to_expiry", "futures", "integer",
+           "Days to expiry of the nearest-expiry contract priced by "
+           "futures_last_price.", "T-1",
+           "NULL when futures_last_price is NULL"),
+        _g("futures_basis_pct", "futures", "double precision",
+           "(futures_last_price / last_known_price - 1) * 100 when both exist.", "T-1",
+           "NULL when futures_last_price or last_known_price is NULL"),
+        _g("futures_curve_slope_pct", "futures", "double precision",
+           "(far contract - near contract) / near contract * 100 on the latest "
+           "trade_date <= T-1, far/near being the furthest/nearest expiry of that "
+           "trade_date.", "T-1",
+           "NULL when fewer than two contracts trade on that trade_date or the "
+           "near price is zero"),
     ]
 
 
@@ -401,10 +465,10 @@ def _policy():
 
 
 FEATURE_SPECS = _price_history() + _state_pooled() + _seasonality() + _arrivals() \
-    + _weather() + _location() + _market_structure() + _policy()
+    + _weather() + _futures() + _location() + _market_structure() + _policy()
 
 FEATURE_GROUPS = ("price_history", "state_pooled", "seasonality", "arrivals",
-                  "weather", "location", "market_structure", "policy")
+                  "weather", "futures", "location", "market_structure", "policy")
 
 # Key columns are part of the table but not features.
 KEY_COLUMNS = ("commodity_id", "state_id", "district_id", "mandi_id", "price_date",

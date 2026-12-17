@@ -349,5 +349,174 @@ class AccuracySummaryFreshnessTest(unittest.TestCase):
         self.assertEqual(body["freshness_ok"], age is not None and age <= 2)
 
 
+class HorizonPolicyTest(unittest.TestCase):
+    """REQ-27/28 (story 4.1): 180-day cap and crop-class ceilings refuse
+    with a named reason and no forecast value.
+
+    Fixtures pinned against the permanent DB 2026-12-16: Wheat (cereals,
+    storable, ceiling 180, MAPE 13.8%), Onion (vegetables, perishable,
+    ceiling 30, MAPE 33.35%), Maize (cereals, storable, MAPE 29.54% > 25%),
+    Chili Red (spices_dry, ceiling 90, MAPE 5.43%), Marigold (Calcutta)
+    (reported in mandi_prices, unresolved in commodity_entity)."""
+
+    @staticmethod
+    def _error_pct(commodity):
+        import psycopg
+
+        url = os.environ.get("DATABASE_URL", DATABASE_URL_ENV["DATABASE_URL"])
+        with psycopg.connect(url) as conn, conn.cursor() as cur:
+            cur.execute(
+                """SELECT mape FROM backtests.v_forecast_accuracy_by_commodity
+                   WHERE commodity = %s""",
+                (commodity,))
+            row = cur.fetchone()
+        return None if row is None or row[0] is None else float(row[0]) * 100.0
+
+    def _get(self, commodity, days):
+        return _client().get(
+            "/api/v1/market/forecast",
+            params={"commodity": commodity, **KOLAR, "days": days})
+
+    def test_horizon_180_served_and_181_rejected_naming_cap(self):
+        r = self._get("Wheat", 180)
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertNotEqual(body.get("status"), "unsupported_horizon_for_crop")
+        self.assertIn("scope", body)
+        r = self._get("Wheat", 181)
+        self.assertEqual(r.status_code, 422)
+        payload = r.json()
+        self.assertIn("180", payload["detail"])
+        self.assertIn("cap", payload["detail"])
+        self.assertNotIn("forecast", payload)
+
+    def test_unsupported_horizon_invalid_never_clamped(self):
+        for days in (8, 45, 200):
+            r = self._get("Wheat", days)
+            self.assertEqual(r.status_code, 422, f"days={days}")
+            detail = r.json()["detail"]
+            self.assertIn("INVALID_HORIZON", detail)
+            self.assertNotIn("forecast", r.json())
+        self.assertIn("7, 14, 30, 60, 90, 120, 180",
+                      self._get("Wheat", 45).json()["detail"])
+
+    def test_perishable_above_error_ceiling_refused_naming_ceiling_and_error(self):
+        err = self._error_pct("Onion")
+        self.assertIsNotNone(err)
+        self.assertGreater(err, 25.0)
+        r = self._get("Onion", 60)
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["status"], "unsupported_horizon_for_crop")
+        self.assertIsNone(body["forecast"])
+        self.assertEqual(body["max_supported_horizon_days"], 30)
+        self.assertIn("25%", body["reason"])
+        self.assertIn(f"{err:.2f}%", body["reason"])
+        self.assertAlmostEqual(body["measured_error_pct"], err, places=2)
+        r30 = self._get("Onion", 30)
+        self.assertEqual(r30.status_code, 200)
+        self.assertNotEqual(r30.json().get("status"),
+                            "unsupported_horizon_for_crop")
+
+    def test_storable_within_ceiling_served_at_60(self):
+        err = self._error_pct("Wheat")
+        self.assertIsNotNone(err)
+        self.assertLessEqual(err, 25.0)
+        for days in (60, 180):
+            r = self._get("Wheat", days)
+            self.assertEqual(r.status_code, 200, f"days={days}")
+            body = r.json()
+            self.assertNotEqual(body.get("status"),
+                                "unsupported_horizon_for_crop")
+            self.assertIn("scope", body)
+
+    def test_storable_above_error_ceiling_refused(self):
+        err = self._error_pct("Maize")
+        self.assertIsNotNone(err)
+        self.assertGreater(err, 25.0)
+        r = self._get("Maize", 60)
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["status"], "unsupported_horizon_for_crop")
+        self.assertIsNone(body["forecast"])
+        self.assertIn("25%", body["reason"])
+        self.assertIn(f"{err:.2f}%", body["reason"])
+
+    def test_crop_class_ceiling_refuses_above_max(self):
+        r = self._get("Chili Red", 120)
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["status"], "unsupported_horizon_for_crop")
+        self.assertEqual(body["crop_class"], "spices_dry")
+        self.assertEqual(body["max_supported_horizon_days"], 90)
+        self.assertIn("90", body["reason"])
+        self.assertIn("spices_dry", body["reason"])
+        self.assertIsNone(body["forecast"])
+        r90 = self._get("Chili Red", 90)
+        self.assertEqual(r90.status_code, 200)
+        self.assertNotEqual(r90.json().get("status"),
+                            "unsupported_horizon_for_crop")
+
+    def test_unresolved_commodity_falls_back_to_30_days(self):
+        r = self._get("Marigold (Calcutta)", 60)
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["status"], "unsupported_horizon_for_crop")
+        self.assertEqual(body["crop_class"], "other")
+        self.assertEqual(body["max_supported_horizon_days"], 30)
+        self.assertIsNone(body["forecast"])
+        r30 = self._get("Marigold (Calcutta)", 30)
+        self.assertEqual(r30.status_code, 200)
+        self.assertNotEqual(r30.json().get("status"),
+                            "unsupported_horizon_for_crop")
+
+    def test_no_error_evidence_uses_class_ceiling_only(self):
+        # Spinach: leafy_vegetables 14-day ceiling, no accuracy row.
+        self.assertIsNone(self._error_pct("Spinach"))
+        r = self._get("Spinach", 30)
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["status"], "unsupported_horizon_for_crop")
+        self.assertEqual(body["crop_class"], "leafy_vegetables")
+        self.assertEqual(body["max_supported_horizon_days"], 14)
+        self.assertIsNone(body["measured_error_pct"])
+        self.assertIn("14", body["reason"])
+        r14 = self._get("Spinach", 14)
+        self.assertEqual(r14.status_code, 200)
+        self.assertNotEqual(r14.json().get("status"),
+                            "unsupported_horizon_for_crop")
+
+    def test_error_ceiling_boundary_is_strict(self):
+        from unittest import mock
+
+        import psycopg
+
+        from app import horizon_policy
+
+        url = os.environ.get("DATABASE_URL", DATABASE_URL_ENV["DATABASE_URL"])
+        with psycopg.connect(url) as conn:
+            with mock.patch.object(horizon_policy, "measured_error",
+                                   return_value=25.0):
+                at_ceiling = horizon_policy.evaluate(conn, "Wheat", 60)
+            with mock.patch.object(horizon_policy, "measured_error",
+                                   return_value=25.01):
+                above = horizon_policy.evaluate(conn, "Wheat", 60)
+        self.assertTrue(at_ceiling.supported)
+        self.assertEqual(at_ceiling.max_supported_horizon_days, 180)
+        self.assertTrue(above.refused)
+        self.assertEqual(above.max_supported_horizon_days, 30)
+
+    def test_policy_invalid_horizon_returns_string_detail(self):
+        for days in (31, 45):
+            r = self._get("Wheat", days)
+            self.assertEqual(r.status_code, 422, f"days={days}")
+            detail = r.json()["detail"]
+            self.assertIsInstance(detail, str)
+            self.assertIn("INVALID_HORIZON", detail)
+        r = self._get("Wheat", 0)
+        self.assertEqual(r.status_code, 422)
+        self.assertIsInstance(r.json()["detail"], list)
+
+
 if __name__ == "__main__":
     unittest.main()

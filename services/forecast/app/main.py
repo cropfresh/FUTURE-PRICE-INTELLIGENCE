@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 
 from app import config
+from app import horizon_policy
 from app.canonical import LegacyReadRefused
 from app.db import connect
 from app.ingestion import datagov
@@ -491,11 +492,14 @@ def market_forecast_endpoint(
     lat: float = Query(..., ge=-90, le=90),
     lon: float = Query(..., ge=-180, le=180),
     radius_km: int = Query(default=100, ge=1, le=500),
-    days: int = Query(default=7, ge=1, le=30),
+    days: int = Query(default=7, ge=1),
 ):
     """Location-aware forecast (FPI-004): scope is stated in the response —
     mandi-specific, nearby-market-blended, district-level, or no_data.
-    Stored, gate-passing forecasts only; never fabricated."""
+    Stored, gate-passing forecasts only; never fabricated. Horizon requests
+    are decided by the horizon policy (REQ-27/28): invalid horizons are 422,
+    a refused horizon is 200 with status unsupported_horizon_for_crop and no
+    forecast value."""
     conn = _conn()
     try:
         with conn.cursor() as cur:
@@ -505,6 +509,11 @@ def market_forecast_endpoint(
             if cur.fetchone() is None:
                 raise HTTPException(
                     404, f"NOT_FOUND: no mandi prices for commodity '{commodity}'")
+        decision = horizon_policy.evaluate(conn, commodity, days)
+        if decision.invalid:
+            raise HTTPException(422, decision.reason)
+        if decision.refused:
+            return horizon_policy.refusal_body(decision, commodity)
         return market.forecast_nearby(conn, commodity, lat, lon,
                                       radius_km=radius_km, days=days)
     finally:

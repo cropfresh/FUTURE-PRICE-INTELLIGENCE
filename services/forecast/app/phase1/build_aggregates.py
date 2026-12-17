@@ -1,4 +1,4 @@
-"""Build daily_mandi_price_aggregates from mandi_prices (Phase 1).
+"""Build daily_mandi_price_aggregates from the canonical price store (Phase 1).
 
 One row per (commodity, mandi, day): min/max across the day's variety/grade
 rows, median modal price, observation count, pair DQ score, outlier and
@@ -9,7 +9,7 @@ from . import dq
 
 
 def run(conn, commodity=None):
-    extra = " AND mp.commodity = %s" if commodity else ""
+    extra = " AND mp.commodity_name = %s" if commodity else ""
     params = (commodity,) if commodity else ()
     if not dq._outlier_temp_ready(conn):
         dq.refresh_outlier_flags(conn, commodity)
@@ -39,13 +39,13 @@ def run(conn, commodity=None):
                 "max(mp.max_price) max_price, "
                 "percentile_cont(0.5) WITHIN GROUP (ORDER BY mp.modal_price) modal_price, "
                 "count(*) observation_count "
-                "FROM mandi_prices mp "
-                "JOIN commodity_alias ca ON ca.raw_name = mp.commodity "
-                "JOIN state_master sm ON sm.state_norm = fpi_norm(mp.state) "
+                "FROM market_intel.mandi_prices mp "
+                "JOIN commodity_alias ca ON ca.raw_name = mp.commodity_name "
+                "JOIN state_master sm ON sm.state_norm = fpi_norm(mp.state_name) "
                 "JOIN mandi_master mm ON mm.state_id = sm.state_id "
-                "  AND mm.mandi_norm = fpi_norm(mp.mandi) "
+                "  AND mm.mandi_norm = fpi_norm(mp.market_name) "
                 "LEFT JOIN district_master dm ON dm.state_id = sm.state_id "
-                "  AND dm.district_norm = fpi_norm(mp.district) "
+                "  AND dm.district_norm = fpi_norm(mp.district_name) "
                 "WHERE true" + extra + " "
                 "GROUP BY ca.commodity_id, mm.mandi_id, mp.arrival_date) g "
                 "LEFT JOIN t_outlier_days o ON o.commodity_id = g.commodity_id "

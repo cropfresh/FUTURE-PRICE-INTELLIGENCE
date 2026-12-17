@@ -22,7 +22,7 @@ from features import build as fbuild
 import pytest
 
 pytestmark = pytest.mark.live  # reads the real dev Postgres on DATABASE_URL
-from features import calendar_seed, spec
+from features import calendar_seed, gate, spec
 
 # Same default as app.config: the permanent dev DB on port 5433.
 DATABASE_URL = os.environ.get(
@@ -78,6 +78,55 @@ ALL_ROWS = M1_ROWS + M2_ROWS + M3_ROWS
 
 T_CUT = _d(2026, 2, 15)  # leakage cut: perturb/delete sources >= this date
 
+# Weather fixtures (REQ-17): district D1 rows win for M1/M2 (district D1);
+# M3 (district D2, no district rows) falls back to the state series.
+# No weather obs_date falls on an origin date (Jan 4-6 are M1's gap days,
+# June 2025/2026 has no origins), so a lag-0 fault only fires on a plant.
+WEATHER_SOURCE = "phase2-test-only"
+WEATHER_ROWS = (
+    [("state", STATE, _d(2026, 1, d), 1.0, 20.0, 10.0) for d in range(1, 11)]
+    + [("state", STATE, _d(2026, 2, d), 2.0, 25.0, 15.0) for d in range(1, 11)]
+    + [("district", D1, _d(2026, 1, d), 5.0, 40.0, 30.0) for d in (4, 5, 6)]
+    + [("district", D1, _d(2025, 6, d), 2.0, 32.0, 22.0) for d in range(1, 31)]
+    + [("district", D1, _d(2026, 6, d), 4.0, 38.0, 26.0) for d in range(1, 31)]
+)
+# Futures fixtures (REQ-18): symbol ZZCROP maps explicitly to ZZTestCrop.
+FUT_SYMBOL = "ZZCROP"
+FUTURES_ROWS = [
+    # (commodity, trade_date, contract_expiry, price, days_to_expiry)
+    # trade Jan 6 (M1 gap day, not an origin): two contracts -> curve slope
+    (FUT_SYMBOL, _d(2026, 1, 6), _d(2026, 2, 5), 110, 30),
+    (FUT_SYMBOL, _d(2026, 1, 6), _d(2026, 4, 5), 121, 89),
+    # trade Jan 11 (not an origin): single contract -> slope NULL
+    (FUT_SYMBOL, _d(2026, 1, 11), _d(2026, 2, 20), 115, 40),
+]
+
+
+def _insert_weather_futures(c):
+    c.execute("DELETE FROM features.weather_daily WHERE region_name IN (%s, %s)",
+              (STATE, D1))
+    for rtype, rname, obs, rain, tmax, tmin in WEATHER_ROWS:
+        c.execute(
+            """INSERT INTO features.weather_daily
+                 (region_type, region_name, obs_date, rainfall_mm,
+                  temp_max_c, temp_min_c, source)
+               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+            (rtype, rname, obs, rain, tmax, tmin, WEATHER_SOURCE))
+    c.execute("DELETE FROM features.futures_daily WHERE commodity=%s", (FUT_SYMBOL,))
+    for commodity, trade, expiry, price, dte in FUTURES_ROWS:
+        c.execute(
+            """INSERT INTO features.futures_daily
+                 (commodity, trade_date, contract_expiry, price,
+                  days_to_expiry, source)
+               VALUES (%s, %s, %s, %s, %s, %s)""",
+            (commodity, trade, expiry, price, dte, WEATHER_SOURCE))
+    c.execute(
+        """INSERT INTO features.futures_commodity_map (market_symbol, commodity_name)
+           VALUES (%s, %s)
+           ON CONFLICT (market_symbol) DO UPDATE
+           SET commodity_name = EXCLUDED.commodity_name""",
+        (FUT_SYMBOL, COMMODITY))
+
 
 class FeatureStoreTest(unittest.TestCase):
     @classmethod
@@ -123,8 +172,16 @@ class FeatureStoreTest(unittest.TestCase):
                   (COMMODITY,))
         c.execute("DELETE FROM market_intel.msp_series WHERE commodity=%s",
                   (COMMODITY,))
+        c.execute("DELETE FROM features.weather_daily WHERE region_name IN (%s, %s)",
+                  (STATE, D1))
+        c.execute("DELETE FROM features.futures_daily WHERE commodity=%s",
+                  (FUT_SYMBOL,))
+        c.execute("DELETE FROM features.futures_commodity_map WHERE market_symbol=%s",
+                  (FUT_SYMBOL,))
         # cascades to public.commodity_alias + commodity_mandi_data_quality
         c.execute("DELETE FROM public.commodity_master WHERE commodity_norm LIKE 'zztestcrop%'")
+        c.execute("DELETE FROM market_intel.mandi_prices WHERE commodity_name=%s "
+                  "OR state_name=%s", (COMMODITY, STATE))
         c.execute("DELETE FROM public.mandi_prices WHERE commodity=%s OR state=%s",
                   (COMMODITY, STATE))
         c.execute("DELETE FROM public.mandi_geo WHERE state=%s", (STATE,))
@@ -137,8 +194,20 @@ class FeatureStoreTest(unittest.TestCase):
     @classmethod
     def _insert_fixtures(cls):
         c = cls.conn
+        c.execute("DELETE FROM market_intel.mandi_prices WHERE commodity_name=%s",
+                  (COMMODITY,))
         c.execute("DELETE FROM public.mandi_prices WHERE commodity=%s", (COMMODITY,))
         for mandi, district, date, price, variety, grade, ingested in ALL_ROWS:
+            # Canonical store drives Phase 1 masters/aggregates (story 1.5);
+            # the legacy row stays for features.build raw variety/grade/ingested_at.
+            c.execute(
+                """INSERT INTO market_intel.mandi_prices
+                     (commodity_name, market_name, state_name, district_name,
+                      arrival_date, modal_price, min_price, max_price,
+                      variety, grade, source_file, loaded_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())""",
+                (COMMODITY, mandi, STATE, district, date, price,
+                 price, price, variety, grade, SOURCE))
             c.execute(
                 """INSERT INTO public.mandi_prices
                      (commodity, mandi, state, district, arrival_date,
@@ -177,6 +246,7 @@ class FeatureStoreTest(unittest.TestCase):
                VALUES (%s, '2025-26', 'test', 100, %s, %s,
                        'phase2-test-only', now())""",
             (COMMODITY, _d(2026, 1, 1), _d(2026, 3, 31)))
+        _insert_weather_futures(c)
 
     @classmethod
     def _rebuild(cls, **kw):
@@ -377,10 +447,12 @@ class FeatureStoreTest(unittest.TestCase):
     def test_14_dormant_families(self):
         row = self._row(M1, _d(2026, 1, 8))
         self.assertTrue(row["arrivals_missing_7d"])
+        # rain_7d/30d and tmax/tmin are computed since story 2.3 (v4); these
+        # families stay dormant (no agreed source or threshold)
         for col in ("arrivals_last", "arrivals_avg_7d", "arrivals_avg_30d",
                     "arrivals_pct_change_7d", "arrivals_vol_30d",
-                    "rain_7d_mm", "rain_30d_mm", "tmax_c", "tmin_c",
-                    "rh_mean_pct", "extreme_rain_flag", "extreme_heat_flag",
+                    "rh_mean_pct", "rain_growing_mm", "rain_harvest_mm",
+                    "extreme_rain_flag", "extreme_heat_flag",
                     "mandi_type"):
             self.assertIsNone(row[col], col)
 
@@ -398,16 +470,16 @@ class FeatureStoreTest(unittest.TestCase):
         self.assertGreater(len(before), 0)
         c = self.conn
         c.execute(
-            """UPDATE public.mandi_prices SET modal_price = 999999
-               WHERE commodity=%s AND arrival_date >= %s""",
+            """UPDATE market_intel.mandi_prices SET modal_price = 999999
+               WHERE commodity_name=%s AND arrival_date >= %s""",
             (COMMODITY, T_CUT))
         try:
             self._rebuild()
             after_update = self._feature_rows(max_date=T_CUT)
             self.assertEqual(before, after_update)
             c.execute(
-                """DELETE FROM public.mandi_prices
-                   WHERE commodity=%s AND arrival_date >= %s""",
+                """DELETE FROM market_intel.mandi_prices
+                   WHERE commodity_name=%s AND arrival_date >= %s""",
                 (COMMODITY, T_CUT))
             self._rebuild()
             after_delete = self._feature_rows(max_date=T_CUT)
@@ -649,6 +721,230 @@ class FeatureStoreTest(unittest.TestCase):
                  AND price_to_msp_ratio IS NOT NULL AND msp_floor_inr_qtl IS NULL"""
         ).fetchone()[0]
         self.assertEqual(bad, 0)
+
+    # --------------------------------------- weather / futures / leakage gate
+    def test_32_weather_features_and_anomalies(self):
+        # district row wins (M1 = district D1): latest obs <= T-1 is Jan 6
+        r = self._row(M1, _d(2026, 1, 8))
+        self.assertAlmostEqual(float(r["rain_7d_mm"]), 15.0, places=6)
+        self.assertAlmostEqual(float(r["rain_30d_mm"]), 15.0, places=6)
+        self.assertAlmostEqual(float(r["tmax_c"]), 40.0, places=6)
+        self.assertAlmostEqual(float(r["tmin_c"]), 30.0, places=6)
+        self.assertAlmostEqual(float(r["rain_cum_year_mm"]), 15.0, places=6)
+        # off-monsoon January still sees monsoon-year 2025's cumulative (60)
+        # carried forward by the view, but no prior-year Jan 6 row exists
+        # for the same month-day -> rain anomaly NULL
+        self.assertAlmostEqual(float(r["rain_cum_monsoon_mm"]), 60.0, places=6)
+        self.assertIsNone(r["rain_cum_anomaly_pct"])
+        # temp anomaly needs a prior-year window; none exists before 2025
+        self.assertIsNone(r["temp_cum_anomaly_c"])
+        # dormant weather families stay NULL (no agreed source/threshold)
+        for col in ("rh_mean_pct", "rain_growing_mm", "rain_harvest_mm",
+                    "extreme_rain_flag", "extreme_heat_flag"):
+            self.assertIsNone(r[col], col)
+        # state fallback (M3 = district D2, no district rows): latest obs
+        # <= Feb 21 is the state series' Feb 10 row
+        s = self._row(M3, _d(2026, 2, 22))
+        self.assertIsNone(s["rain_7d_mm"])  # no obs in [Feb 15, Feb 21]
+        self.assertAlmostEqual(float(s["rain_30d_mm"]), 20.0, places=6)
+        self.assertAlmostEqual(float(s["tmax_c"]), 25.0, places=6)
+        self.assertAlmostEqual(float(s["tmin_c"]), 15.0, places=6)
+        self.assertAlmostEqual(float(s["rain_cum_year_mm"]), 30.0, places=6)
+        self.assertIsNone(s["rain_cum_anomaly_pct"])
+        self.assertIsNone(s["temp_cum_anomaly_c"])
+        # monsoon season anomaly at M1 Jul 1: latest district obs Jun 30 2026
+        j = self._row(M1, _d(2026, 7, 1))
+        self.assertAlmostEqual(float(j["rain_7d_mm"]), 28.0, places=6)
+        self.assertAlmostEqual(float(j["rain_30d_mm"]), 120.0, places=6)
+        self.assertAlmostEqual(float(j["tmax_c"]), 38.0, places=6)
+        self.assertAlmostEqual(float(j["rain_cum_year_mm"]), 135.0, places=6)
+        self.assertAlmostEqual(float(j["rain_cum_monsoon_mm"]), 120.0, places=6)
+        # prior year same month-day cum = 60 -> (120/60 - 1) * 100
+        self.assertAlmostEqual(float(j["rain_cum_anomaly_pct"]), 100.0, places=6)
+        # season-to-date mean tmax (Jun 2026 = 38) vs prior-year mean (32)
+        self.assertAlmostEqual(float(j["temp_cum_anomaly_c"]), 6.0, places=6)
+
+    def test_33_futures_features_mapped(self):
+        # M1 Jan 1/3: no trade on or before the T-1 cutoff yet
+        for day in (1, 3):
+            r0 = self._row(M1, _d(2026, 1, day))
+            self.assertFalse(r0["futures_present"])
+            for col in ("futures_last_price", "futures_days_to_expiry",
+                        "futures_basis_pct", "futures_curve_slope_pct"):
+                self.assertIsNone(r0[col], col)
+        # M1 Jan 7: cutoff Jan 6 -> the Jan 6 trade (two contracts)
+        r = self._row(M1, _d(2026, 1, 7))
+        self.assertTrue(r["futures_present"])
+        self.assertAlmostEqual(float(r["futures_last_price"]), 110.0, places=6)
+        self.assertEqual(r["futures_days_to_expiry"], 30)  # Feb 5 - Jan 6
+        self.assertAlmostEqual(float(r["futures_curve_slope_pct"]), 10.0, places=6)
+        self.assertAlmostEqual(float(r["futures_basis_pct"]),
+                               (110.0 / 102.0 - 1) * 100, places=6)
+        # M1 Jan 8: cutoff Jan 7 -> still the Jan 6 trade; last known Jan 7
+        r8 = self._row(M1, _d(2026, 1, 8))
+        self.assertAlmostEqual(float(r8["futures_last_price"]), 110.0, places=6)
+        self.assertAlmostEqual(float(r8["futures_basis_pct"]),
+                               (110.0 / 106.0 - 1) * 100, places=6)
+        # M1 Feb 20: cutoff Feb 19 -> the Jan 11 single-contract trade
+        r20 = self._row(M1, _d(2026, 2, 20))
+        self.assertTrue(r20["futures_present"])
+        self.assertAlmostEqual(float(r20["futures_last_price"]), 115.0, places=6)
+        self.assertEqual(r20["futures_days_to_expiry"], 40)  # Feb 20 - Jan 11
+        self.assertIsNone(r20["futures_curve_slope_pct"])
+        self.assertAlmostEqual(float(r20["futures_basis_pct"]),
+                               (115.0 / 109.0 - 1) * 100, places=6)
+        # a trade dated on the origin day is never read (strict T-1)
+        c = self.conn
+        c.execute(
+            """INSERT INTO features.futures_daily
+                 (commodity, trade_date, contract_expiry, price,
+                  days_to_expiry, source)
+               VALUES (%s, %s, %s, 777, 52, %s)
+               ON CONFLICT (commodity, trade_date, contract_expiry)
+               DO UPDATE SET price = EXCLUDED.price""",
+            (FUT_SYMBOL, _d(2026, 1, 8), _d(2026, 3, 1), WEATHER_SOURCE))
+        try:
+            self._rebuild()
+            same_day = self._row(M1, _d(2026, 1, 8))
+            self.assertAlmostEqual(float(same_day["futures_last_price"]),
+                                   110.0, places=6)
+            next_day = self._row(M1, _d(2026, 1, 9))
+            self.assertAlmostEqual(float(next_day["futures_last_price"]),
+                                   777.0, places=6)
+        finally:
+            c.execute("""DELETE FROM features.futures_daily
+                         WHERE commodity=%s AND trade_date=%s""",
+                      (FUT_SYMBOL, _d(2026, 1, 8)))
+            self._rebuild()
+
+    def test_34_futures_unmapped_no_substitute(self):
+        c = self.conn
+        c.execute("DELETE FROM features.futures_commodity_map WHERE market_symbol=%s",
+                  (FUT_SYMBOL,))
+        try:
+            self._rebuild()
+            rows = self._feature_rows()
+            self.assertTrue(rows)
+            for r in rows:
+                self.assertFalse(r["futures_present"], r["price_date"])
+                for col in ("futures_last_price", "futures_days_to_expiry",
+                            "futures_basis_pct", "futures_curve_slope_pct"):
+                    self.assertIsNone(r[col], col)
+        finally:
+            _insert_weather_futures(c)
+            self._rebuild()
+
+    def test_35_weather_leak_plant_at_origin_ignored(self):
+        c = self.conn
+        before = self._feature_rows(max_date=T_CUT)
+        before_origin = {k: v for k, v in self._row(M2, T_CUT).items()
+                         if k != "generated_at"}
+        c.execute(
+            """INSERT INTO features.weather_daily
+                 (region_type, region_name, obs_date, rainfall_mm,
+                  temp_max_c, temp_min_c, source)
+               VALUES ('district', %s, %s, 999.0, 99.0, 88.0, %s)
+               ON CONFLICT (region_type, region_name, obs_date) DO UPDATE
+               SET rainfall_mm = EXCLUDED.rainfall_mm,
+                   temp_max_c = EXCLUDED.temp_max_c,
+                   temp_min_c = EXCLUDED.temp_min_c""",
+            (D1, T_CUT, WEATHER_SOURCE))
+        try:
+            self._rebuild()
+            # rows before the cut are unchanged and no column reads the plant
+            self.assertEqual(before, self._feature_rows(max_date=T_CUT))
+            after_origin = {k: v for k, v in self._row(M2, T_CUT).items()
+                            if k != "generated_at"}
+            self.assertEqual(before_origin, after_origin)
+        finally:
+            c.execute("""DELETE FROM features.weather_daily
+                         WHERE region_type='district' AND region_name=%s
+                           AND obs_date=%s""", (D1, T_CUT))
+            self._rebuild()
+
+    def test_36_leakage_fails_when_weather_reads_after_origin(self):
+        c = self.conn
+        c.execute(
+            """INSERT INTO features.weather_daily
+                 (region_type, region_name, obs_date, rainfall_mm,
+                  temp_max_c, temp_min_c, source)
+               VALUES ('district', %s, %s, 999.0, 99.0, 88.0, %s)
+               ON CONFLICT (region_type, region_name, obs_date) DO UPDATE
+               SET rainfall_mm = EXCLUDED.rainfall_mm,
+                   temp_max_c = EXCLUDED.temp_max_c,
+                   temp_min_c = EXCLUDED.temp_min_c""",
+            (D1, T_CUT, WEATHER_SOURCE))
+        old_lag = fbuild.SOURCE_LAG
+        fbuild.SOURCE_LAG = 0  # simulated fault: the join reads obs <= T
+        try:
+            with self.assertRaises(gate.LeakageError) as ctx:
+                fbuild.build(c, commodities=[COMMODITY], states=[STATE],
+                             log=lambda m: None)
+            exc = ctx.exception
+            self.assertIn("rain_7d_mm", exc.feature)
+            self.assertEqual(exc.origin, T_CUT)
+            self.assertEqual(exc.source_date, T_CUT)
+            self.assertIn(T_CUT.isoformat(), str(exc))
+            self.assertIn(exc.feature, str(exc))
+            # the failed chunk rolled back: the origin row keeps its
+            # clean-build values (no leaky feature rows land)
+            kept = {k: v for k, v in self._row(M2, T_CUT).items()
+                    if k != "generated_at"}
+            self.assertAlmostEqual(float(kept["tmax_c"]), 40.0, places=6)
+        finally:
+            fbuild.SOURCE_LAG = old_lag
+            c.execute("""DELETE FROM features.weather_daily
+                         WHERE region_type='district' AND region_name=%s
+                           AND obs_date=%s""", (D1, T_CUT))
+            self._rebuild()
+        # after the plant is removed a clean build passes the gate
+        clean = self._row(M2, T_CUT)
+        self.assertAlmostEqual(float(clean["tmax_c"]), 40.0, places=6)
+
+    def test_37_leakage_gate_clean_report(self):
+        summary = self._rebuild()
+        expected = {"weather", "futures", "price_history", "state", "arrivals",
+                    "gap_age", "msp", "calendar", "crop_season", "festival",
+                    "location"}
+        self.assertEqual(set(summary["leakage_gate_blocks"]), expected)
+        params = self.conn.execute(
+            """SELECT params->'leakage_gate' FROM features.feature_runs
+               WHERE run_id = %s""", (summary["run_id"],)).fetchone()[0]
+        self.assertEqual(params["violations"], 0)
+        blocks = params["blocks"]
+        self.assertEqual(set(blocks), expected)
+        for name, blk in blocks.items():
+            self.assertTrue(blk["features"], name)
+        self.assertGreater(blocks["weather"]["origins_checked"], 0)
+        self.assertEqual(blocks["weather"]["max_source_date"], "2026-06-30")
+        self.assertGreater(blocks["futures"]["origins_checked"], 0)
+        self.assertEqual(blocks["futures"]["max_source_date"], "2026-01-11")
+        for seeded in ("calendar", "crop_season", "festival", "location"):
+            self.assertTrue(blocks[seeded].get("seeded"), seeded)
+
+    def test_38_leakage_gate_unit_planted_provenance(self):
+        c = self.conn
+        cid = c.execute("SELECT commodity_id FROM public.commodity_master "
+                        "WHERE commodity_norm = 'zztestcrop'").fetchone()[0]
+        sid = c.execute("SELECT state_id FROM public.state_master "
+                        "WHERE state_norm LIKE 'zzteststate%'").fetchone()[0]
+        self._rebuild()  # leaves the chunk temp tables on this connection
+        origin, source = T_CUT, T_CUT + dt.timedelta(days=1)
+        c.execute("INSERT INTO chunk_prov (block, origin, max_source) "
+                  "VALUES ('weather', %s, %s)", (origin, source))
+        try:
+            with self.assertRaises(gate.LeakageError) as ctx:
+                gate.run_leakage_gate(c, {"commodity_id": cid, "state_id": sid})
+            msg = str(ctx.exception)
+            self.assertIn("rain_7d_mm", msg)
+            self.assertIn("2026-02-15", msg)
+            self.assertIn("2026-02-16", msg)
+        finally:
+            c.execute("DELETE FROM chunk_prov WHERE origin = %s", (origin,))
+        clean = gate.run_leakage_gate(c, {"commodity_id": cid, "state_id": sid})
+        self.assertEqual(clean["violations"], 0)
+        self.assertIn("weather", clean["blocks"])
+        self.assertIn("futures", clean["blocks"])
 
 
 class RealDataPipelineTest(unittest.TestCase):

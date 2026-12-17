@@ -377,7 +377,9 @@ export default function MarketForecastClient({ commodities }) {
           <div className="card" data-testid="forecast-card">
             <h2>Price forecast ({days} days) · <span className="kn">{KN.forecast}</span></h2>
             <div className="badge-row">
-              <span className="badge">{SCOPE_LABEL[forecast?.scope] || forecast?.scope}</span>
+              {forecast?.scope && (
+                <span className="badge">{SCOPE_LABEL[forecast.scope] || forecast.scope}</span>
+              )}
               {forecast?.forecast?.confidence && (
                 <span className={`badge ${forecast.forecast.confidence.label === "high" ? "ok" : forecast.forecast.confidence.label === "gated" ? "err" : "stale"}`}>
                   {forecast.forecast.confidence.label === "not yet measured"
@@ -389,7 +391,9 @@ export default function MarketForecastClient({ commodities }) {
               )}
             </div>
             {forecast?.warnings?.map((w) => <p key={w} className="warn-note">{w}</p>)}
-            {forecast?.scope !== "no_data" && forecast?.forecast?.rows?.length > 0 ? (
+            {forecast?.status === "unsupported_horizon_for_crop" ? (
+              <p className="empty" data-testid="forecast-refusal">{forecast.reason}</p>
+            ) : forecast?.scope !== "no_data" && forecast?.forecast?.rows?.length > 0 ? (
               <ForecastChart rows={forecast.forecast.rows} />
             ) : (
               <p className="empty">

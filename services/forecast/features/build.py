@@ -23,7 +23,7 @@ import json
 import time
 from pathlib import Path
 
-from . import calendar_seed, metadata, spec
+from . import calendar_seed, gate, metadata, spec
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 DDL_PATH = _REPO_ROOT / "db" / "init" / "010_phase2_feature_pipeline.sql"
@@ -32,7 +32,12 @@ DDL_PATH = _REPO_ROOT / "db" / "init" / "010_phase2_feature_pipeline.sql"
 MIGRATION_PATHS = (
     _REPO_ROOT / "db" / "migrations" / "014_phase3_feature_signals.up.sql",
     _REPO_ROOT / "db" / "migrations" / "035_feature_origin_signals.up.sql",
+    _REPO_ROOT / "db" / "migrations" / "036_weather_futures_features.up.sql",
 )
+
+# Origin lag (days) for the dated signal joins: weather obs_date and futures
+# trade_date are read at <= T - SOURCE_LAG (REQ-17/18, INV-2).
+SOURCE_LAG = spec.AS_OF_LAG_DAYS
 
 _DAY0 = "DATE '1970-01-01'"
 
@@ -128,6 +133,20 @@ CREATE TEMP TABLE IF NOT EXISTS gap_src (
     mandi_id integer, day_value integer
 );
 CREATE INDEX IF NOT EXISTS ix_gap_src ON gap_src (mandi_id, day_value);
+CREATE TEMP TABLE IF NOT EXISTS chunk_signals (
+    mandi_id integer, day_value integer,
+    rain_7d_mm double precision, rain_30d_mm double precision,
+    tmax_c double precision, tmin_c double precision,
+    rain_cum_year_mm double precision, rain_cum_monsoon_mm double precision,
+    rain_cum_anomaly_pct double precision, temp_cum_anomaly_c double precision,
+    futures_present boolean, futures_last_price numeric,
+    futures_days_to_expiry integer, futures_curve_slope_pct double precision,
+    w_src date, f_src date
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_chunk_signals ON chunk_signals (mandi_id, day_value);
+CREATE TEMP TABLE IF NOT EXISTS chunk_prov (
+    block text, origin date, max_source date
+);
 """
 
 _GAP_SRC_LOAD = """
@@ -199,6 +218,170 @@ FROM public.daily_mandi_price_aggregates a
 WHERE a.commodity_id = %(cid)s
 """
 
+# Weather (REQ-17) and futures (REQ-18) signals per (mandi, day), joined at
+# origin lag: weather obs_date and futures trade_date at <= T - lag. The
+# chosen weather region is the district row when that district has weather
+# rows at <= cutoff, else the state row (district load re-slices later).
+_SIGNALS_LOAD = """
+INSERT INTO chunk_signals (
+    mandi_id, day_value,
+    rain_7d_mm, rain_30d_mm, tmax_c, tmin_c,
+    rain_cum_year_mm, rain_cum_monsoon_mm,
+    rain_cum_anomaly_pct, temp_cum_anomaly_c,
+    futures_present, futures_last_price, futures_days_to_expiry,
+    futures_curve_slope_pct, w_src, f_src)
+SELECT s.mandi_id, s.day_value,
+       w7.rain, w30.rain, wx.tmax, wx.tmin,
+       sv.cum_year, sv.cum_monsoon,
+       ran.anom, tan.anom,
+       (fx.trade_date IS NOT NULL),
+       CASE WHEN fx.price IS NOT NULL THEN fx.price::numeric END,
+       CASE WHEN fx.price IS NOT NULL
+            THEN (fx.contract_expiry - fx.trade_date)::int END,
+       CASE WHEN fr.n_contracts >= 2 AND fx.price IS NOT NULL
+                 AND fx.price <> 0 AND fr.far_price IS NOT NULL
+            THEN ((fr.far_price - fx.price) / fx.price * 100)::double precision
+       END,
+       wx.last_obs, fx.trade_date
+FROM chunk_src s
+LEFT JOIN LATERAL (
+    SELECT dd.district_name AS dname, sm.state_name AS sname
+    FROM public.mandi_master mm
+    JOIN public.district_master dd ON dd.district_id = mm.district_id
+    JOIN public.state_master sm ON sm.state_id = dd.state_id
+    WHERE mm.mandi_id = s.mandi_id
+) k ON true
+LEFT JOIN LATERAL (
+    SELECT w.region_type AS rtype, w.region_name AS rname
+    FROM features.weather_daily w
+    WHERE w.obs_date <= s.arrival_date - %(wlag)s
+      AND ((w.region_type = 'district'
+            AND public.fpi_norm(w.region_name) = public.fpi_norm(k.dname))
+        OR (w.region_type = 'state'
+            AND public.fpi_norm(w.region_name) = public.fpi_norm(k.sname)))
+    GROUP BY w.region_type, w.region_name
+    ORDER BY (w.region_type = 'district') DESC, w.region_name
+    LIMIT 1
+) wp ON true
+LEFT JOIN LATERAL (
+    SELECT sum(w.rainfall_mm)::double precision AS rain
+    FROM features.weather_daily w
+    WHERE w.region_type = wp.rtype AND w.region_name = wp.rname
+      AND w.obs_date BETWEEN s.arrival_date - 7 AND s.arrival_date - %(wlag)s
+) w7 ON true
+LEFT JOIN LATERAL (
+    SELECT sum(w.rainfall_mm)::double precision AS rain
+    FROM features.weather_daily w
+    WHERE w.region_type = wp.rtype AND w.region_name = wp.rname
+      AND w.obs_date BETWEEN s.arrival_date - 30 AND s.arrival_date - %(wlag)s
+) w30 ON true
+LEFT JOIN LATERAL (
+    SELECT w.temp_max_c::double precision AS tmax,
+           w.temp_min_c::double precision AS tmin,
+           w.obs_date AS last_obs
+    FROM features.weather_daily w
+    WHERE w.region_type = wp.rtype AND w.region_name = wp.rname
+      AND w.obs_date <= s.arrival_date - %(wlag)s
+    ORDER BY w.obs_date DESC
+    LIMIT 1
+) wx ON true
+LEFT JOIN LATERAL (
+    SELECT v.rainfall_cum_year_mm::double precision AS cum_year,
+           v.rainfall_cum_monsoon_mm::double precision AS cum_monsoon
+    FROM features.v_weather_seasonal v
+    WHERE v.region_type = wp.rtype AND v.region_name = wp.rname
+      AND v.obs_date = wx.last_obs
+) sv ON true
+LEFT JOIN LATERAL (
+    SELECT make_date(
+               extract(year FROM wx.last_obs)::int
+               - CASE WHEN extract(month FROM wx.last_obs) < 6 THEN 1 ELSE 0 END,
+               6, 1) AS mstart
+) ms ON true
+LEFT JOIN LATERAL (
+    SELECT CASE WHEN sv.cum_monsoon IS NOT NULL AND pr.rain_avg IS NOT NULL
+                THEN ((sv.cum_monsoon / NULLIF(pr.rain_avg, 0)) - 1) * 100
+           END AS anom
+    FROM (SELECT avg(v.rainfall_cum_monsoon_mm) AS rain_avg
+            FROM features.v_weather_seasonal v
+           WHERE v.region_type = wp.rtype AND v.region_name = wp.rname
+             AND extract(month FROM v.obs_date) = extract(month FROM wx.last_obs)
+             AND extract(day FROM v.obs_date) = extract(day FROM wx.last_obs)
+             AND extract(year FROM v.obs_date) < extract(year FROM wx.last_obs)
+         ) pr
+) ran ON true
+LEFT JOIN LATERAL (
+    SELECT (cur.tavg - pt.pavg)::double precision AS anom
+    FROM (SELECT avg(w.temp_max_c) AS tavg
+            FROM features.weather_daily w
+           WHERE w.region_type = wp.rtype AND w.region_name = wp.rname
+             AND w.obs_date BETWEEN ms.mstart AND wx.last_obs) cur,
+         (SELECT avg(y.ymean) AS pavg
+            FROM generate_series(1, 10) AS g(k)
+            CROSS JOIN LATERAL (
+              SELECT avg(w.temp_max_c) AS ymean
+                FROM features.weather_daily w
+               WHERE w.region_type = wp.rtype AND w.region_name = wp.rname
+                 AND w.obs_date BETWEEN
+                       (ms.mstart - make_interval(years => g.k))::date
+                   AND (wx.last_obs - make_interval(years => g.k))::date
+            ) y) pt
+) tan ON true
+LEFT JOIN LATERAL (
+    SELECT f.trade_date, f.price, f.contract_expiry
+    FROM features.futures_daily f
+    WHERE f.commodity = (
+            SELECT m.market_symbol
+            FROM features.futures_commodity_map m
+            JOIN public.commodity_master cm
+              ON lower(m.commodity_name) = lower(cm.commodity_name)
+            WHERE cm.commodity_id = %(cid)s
+            LIMIT 1)
+      AND f.trade_date <= s.arrival_date - %(flag)s
+    ORDER BY f.trade_date DESC, f.contract_expiry ASC
+    LIMIT 1
+) fx ON true
+LEFT JOIN LATERAL (
+    SELECT f2.price AS far_price, count(*) OVER () AS n_contracts
+    FROM features.futures_daily f2
+    WHERE f2.commodity = (
+            SELECT m.market_symbol
+            FROM features.futures_commodity_map m
+            JOIN public.commodity_master cm
+              ON lower(m.commodity_name) = lower(cm.commodity_name)
+            WHERE cm.commodity_id = %(cid)s
+            LIMIT 1)
+      AND f2.trade_date = fx.trade_date
+    ORDER BY f2.contract_expiry DESC
+    LIMIT 1
+) fr ON true
+"""
+
+# Provenance per origin for the leakage gate: the latest source date the
+# chunk's weather/futures joins actually read at that origin.
+_PROV_LOAD = """
+INSERT INTO chunk_prov (block, origin, max_source)
+SELECT 'weather', s.arrival_date, max(cs.w_src)
+FROM chunk_signals cs
+JOIN chunk_src s ON s.mandi_id = cs.mandi_id AND s.day_value = cs.day_value
+GROUP BY s.arrival_date
+UNION ALL
+SELECT 'futures', s.arrival_date, max(cs.f_src)
+FROM chunk_signals cs
+JOIN chunk_src s ON s.mandi_id = cs.mandi_id AND s.day_value = cs.day_value
+GROUP BY s.arrival_date
+"""
+
+# Weather/futures signal columns carried chunk_signals -> win -> rolled ->
+# derived -> price_features.
+_SIGNAL_COLS = (
+    "rain_7d_mm", "rain_30d_mm", "tmax_c", "tmin_c",
+    "rain_cum_year_mm", "rain_cum_monsoon_mm",
+    "rain_cum_anomaly_pct", "temp_cum_anomaly_c",
+    "futures_present", "futures_last_price",
+    "futures_days_to_expiry", "futures_curve_slope_pct",
+)
+
 # Window names: wh = all history before T; w7..w365 = trailing windows;
 # ws7/ws30 = state-pooled trailing windows; ws7b/ws30b = the state baseline
 # frames immediately before those windows (for state returns); warr14 =
@@ -259,6 +442,7 @@ def _win_exprs() -> list[str]:
         "stddev_samp(s.arrivals) OVER w30 AS arrs30",
         "avg(s.arrivals) OVER warr14 AS arrm14b",
         "count(s.arrivals) OVER warr14 AS arrc14b",
+        *(f"x.{c}" for c in _SIGNAL_COLS),
     ]
     return e
 
@@ -306,6 +490,7 @@ def _rolled_exprs() -> list[str]:
         "w.variety_last AS variety_last",
         "w.grade_last AS grade_last",
         *(f"w.price_lag_{k}d AS price_lag_{k}d" for k in sorted({1, 2, *spec.LAG_DAYS})),
+        *(f"w.{c} AS {c}" for c in _SIGNAL_COLS),
     ]
     return e
 
@@ -336,6 +521,11 @@ def _derived_exprs() -> dict:
             "(CASE WHEN r._arrc14b >= 3 THEN r._arrm14b END)"),
         "msp_floor_inr_qtl": "msp.msp_inr_qtl",
         "price_to_msp_ratio": _ratio("r.last_known_price", "msp.msp_inr_qtl"),
+        "futures_basis_pct": (
+            "(CASE WHEN r.futures_last_price IS NOT NULL "
+            "AND r.last_known_price IS NOT NULL AND r.last_known_price <> 0 "
+            "THEN ((r.futures_last_price / r.last_known_price) - 1) * 100 END)"
+        ),
     }
 
 
@@ -414,10 +604,6 @@ def _seasonal_exprs() -> dict:
 
 def _dormant_exprs() -> dict:
     return {
-        "rain_7d_mm": "NULL::double precision",
-        "rain_30d_mm": "NULL::double precision",
-        "tmax_c": "NULL::double precision",
-        "tmin_c": "NULL::double precision",
         "rh_mean_pct": "NULL::double precision",
         "rain_growing_mm": "NULL::double precision",
         "rain_harvest_mm": "NULL::double precision",
@@ -458,6 +644,8 @@ def _compose_chunk_sql() -> str:
          {', '.join(_win_exprs())}
   FROM chunk_src s
   {_LAG_JOINS}
+  LEFT JOIN chunk_signals x ON x.mandi_id = s.mandi_id
+                           AND x.day_value = s.day_value
   WINDOW {_WINDOWS}
 ),
 rolled AS (
@@ -588,6 +776,30 @@ def _missingness(conn, version, date_start, date_end, commodity_ids, state_ids):
     }
 
 
+def _merge_gate_report(agg: dict, chunk_report: dict) -> None:
+    """Fold one chunk's gate report into the run-level per-block report."""
+    for block, br in chunk_report["blocks"].items():
+        cur = agg.get(block)
+        if cur is None:
+            merged = {
+                "features": list(br["features"]),
+                "origins_checked": br["origins_checked"],
+                "max_source_date": br["max_source_date"],
+            }
+            if br.get("seeded"):
+                merged["seeded"] = True
+            agg[block] = merged
+            continue
+        if br.get("seeded"):
+            continue
+        cur["origins_checked"] = ((cur["origins_checked"] or 0)
+                                  + (br["origins_checked"] or 0))
+        if br["max_source_date"] is not None and (
+                cur["max_source_date"] is None
+                or br["max_source_date"] > cur["max_source_date"]):
+            cur["max_source_date"] = br["max_source_date"]
+
+
 def build(conn, commodities=None, states=None, start_date=None, end_date=None,
           version: str = spec.FEATURE_VERSION, refresh_neighbours=None,
           log=None) -> dict:
@@ -625,15 +837,18 @@ def build(conn, commodities=None, states=None, start_date=None, end_date=None,
         f"{len(chunks)} commodity+state chunks, seeds {seed_stats}")
 
     rows_written = 0
+    gate_blocks = {}
     t0 = time.monotonic()
     for i, (cid, sid) in enumerate(chunks, 1):
         chunk_params = {
             "cid": cid, "sid": sid,
+            "wlag": SOURCE_LAG, "flag": SOURCE_LAG,
             **params, **_crop_params(conn, cid, sid),
         }
         conn.execute(
             """TRUNCATE chunk_src;
-               TRUNCATE nbr_src; TRUNCATE nbr_daily; TRUNCATE gap_src;""")
+               TRUNCATE nbr_src; TRUNCATE nbr_daily; TRUNCATE gap_src;
+               TRUNCATE chunk_signals; TRUNCATE chunk_prov;""")
         # attribute passthrough (variety/grade/ingested_at) from raw
         # mandi_prices via the same fpi_norm resolution Phase 1 used
         conn.execute(_RAW_ATTRS_LOAD, chunk_params)
@@ -652,8 +867,23 @@ def build(conn, commodities=None, states=None, start_date=None, end_date=None,
                JOIN features.mandi_neighbours n ON n.neighbour_id = s.mandi_id
                GROUP BY n.mandi_id, s.day_value""",
         )
-        cur = conn.execute(chunk_sql, chunk_params)
-        rows_written += cur.rowcount
+        # weather/futures signals at obs_date/trade_date <= T - SOURCE_LAG
+        conn.execute(_SIGNALS_LOAD, chunk_params)
+        # one transaction per chunk: the leakage gate runs before commit so
+        # a violation leaves no leaky feature rows behind
+        conn.execute("BEGIN")
+        try:
+            cur = conn.execute(chunk_sql, chunk_params)
+            rows_written += cur.rowcount
+            conn.execute(_PROV_LOAD)
+            _merge_gate_report(
+                gate_blocks,
+                gate.run_leakage_gate(conn,
+                                      {"commodity_id": cid, "state_id": sid}))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
         if i % 25 == 0 or i == len(chunks):
             log(f"  chunk {i}/{len(chunks)} rows={rows_written} "
                 f"elapsed={time.monotonic() - t0:.0f}s")
@@ -664,18 +894,22 @@ def build(conn, commodities=None, states=None, start_date=None, end_date=None,
         start_date.isoformat() if isinstance(start_date, dt.date) else start_date)
     date_max = missingness.pop("date_max") or (
         end_date.isoformat() if isinstance(end_date, dt.date) else end_date)
+    gate_report = {"blocks": gate_blocks, "violations": 0}
     conn.execute(
         """UPDATE features.feature_runs
            SET finished_at = now(), rows_written = %s, chunk_count = %s,
-               date_start = %s, date_end = %s, missingness = %s::jsonb
+               date_start = %s, date_end = %s, missingness = %s::jsonb,
+               params = params || %s::jsonb
            WHERE run_id = %s""",
         (rows_written, len(chunks), date_min, date_max,
-         json.dumps(missingness), run_id),
+         json.dumps(missingness),
+         json.dumps({"leakage_gate": gate_report}), run_id),
     )
     summary = {"run_id": run_id, "chunks": len(chunks), "rows_written": rows_written,
                "feature_version": version, "feature_count": n_features,
                "date_start": date_min, "date_end": date_max,
                "all_null_columns": len(missingness["all_null"]),
+               "leakage_gate_blocks": sorted(gate_blocks),
                "elapsed_s": round(time.monotonic() - t0, 1)}
     log(f"feature build done: {summary}")
     return summary
