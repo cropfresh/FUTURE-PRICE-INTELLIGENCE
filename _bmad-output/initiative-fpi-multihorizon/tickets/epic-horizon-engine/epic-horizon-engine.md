@@ -3,6 +3,7 @@ tracker_id: ""
 type: epic
 title: "Multi-horizon forecasting engine"
 parent: "initiative-fpi-multihorizon"
+status: done
 covers: ["CAP-3", "REQ-20", "REQ-21", "REQ-22", "REQ-23", "REQ-24", "REQ-25", "REQ-26"]
 okrs: ["OKR-1", "OKR-6"]
 invariants: ["INV-2", "INV-4", "INV-9"]

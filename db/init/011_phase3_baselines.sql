@@ -69,6 +69,68 @@ CREATE TABLE IF NOT EXISTS backtests.baseline_metrics (
                  horizon_days)
 );
 
+-- Story 3.2 (REQ-23/24): served quantile bands and their parent reconciliation.
+-- P50 is the point forecast; every row carries an ordered P10 <= P50 <= P90
+-- band. reconciled records whether a parent-level row matched the sum of its
+-- children within the stated tolerance; reconciliation keeps the report row
+-- (parent name, both values, difference) so accuracy can separate reconciled
+-- from unreconciled forecasts (model-portfolio.md section 5).
+-- state_id / district_id / mandi_id use 0 as the "level not set" sentinel
+-- (commodity parent: all three 0; district parent: mandi_id 0), so only
+-- commodity_id carries a master foreign key.
+CREATE TABLE IF NOT EXISTS backtests.horizon_forecasts (
+    run_id         bigint NOT NULL REFERENCES backtests.backtest_runs ON DELETE CASCADE,
+    commodity_id   integer NOT NULL REFERENCES public.commodity_master,
+    state_id       integer NOT NULL DEFAULT 0,
+    district_id    integer NOT NULL DEFAULT 0,
+    mandi_id       integer NOT NULL DEFAULT 0,
+    horizon_days   integer NOT NULL CHECK (horizon_days IN (7, 14, 30, 60, 90, 120, 180)),
+    origin_date    date   NOT NULL,
+    target_date    date   NOT NULL,
+    p10            double precision NOT NULL,
+    p50            double precision NOT NULL,
+    p90            double precision NOT NULL,
+    reconciled     boolean NOT NULL DEFAULT false,
+    reconciliation jsonb,
+    generated_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (run_id, commodity_id, state_id, district_id, mandi_id,
+                 origin_date, horizon_days),
+    CHECK (p10 <= p50 AND p50 <= p90)
+);
+
+CREATE INDEX IF NOT EXISTS horizon_forecasts_run_idx
+    ON backtests.horizon_forecasts (run_id, horizon_days, origin_date);
+
+-- Story 3.3 (REQ-25/26): out-of-time champion registry, keyed like the served
+-- band so coverage joins directly. fold_set and fold_errors are the evidence
+-- the champion won on; baseline_served records REQ-26 baseline outcomes
+-- (naive or seasonal_naive served because no candidate beat them).
+CREATE TABLE IF NOT EXISTS backtests.horizon_champions (
+    run_id          bigint NOT NULL REFERENCES backtests.backtest_runs ON DELETE CASCADE,
+    commodity_id    integer NOT NULL REFERENCES public.commodity_master,
+    state_id        integer NOT NULL DEFAULT 0,
+    district_id     integer NOT NULL DEFAULT 0,
+    mandi_id        integer NOT NULL DEFAULT 0,
+    horizon_days    integer NOT NULL CHECK (horizon_days IN (7, 14, 30, 60, 90, 120, 180)),
+    origin_date     date NOT NULL,
+    champion        text NOT NULL CHECK (champion IN ('direct_lgbm', 'naive', 'seasonal_naive')),
+    mape            double precision NOT NULL,
+    naive_mape      double precision NOT NULL,
+    fold_count      integer NOT NULL CHECK (fold_count > 0),
+    fold_set        jsonb NOT NULL,
+    n_obs           integer NOT NULL CHECK (n_obs > 0),
+    fold_errors     jsonb NOT NULL DEFAULT '[]'::jsonb,
+    baseline_served boolean NOT NULL DEFAULT false,
+    reason          text NOT NULL,
+    per_model       jsonb,
+    selected_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (run_id, commodity_id, state_id, district_id, mandi_id,
+                 origin_date, horizon_days)
+);
+
+CREATE INDEX IF NOT EXISTS horizon_champions_run_idx
+    ON backtests.horizon_champions (run_id, horizon_days, origin_date);
+
 CREATE OR REPLACE VIEW backtests.v_baseline_leaderboard AS
 SELECT r.run_id,
        r.run_tag,

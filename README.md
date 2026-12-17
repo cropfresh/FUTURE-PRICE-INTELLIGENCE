@@ -112,6 +112,50 @@ Steps: `--masters` (state/district/commodity/mandi masters + aliases),
 are additive and idempotent; raw `mandi_prices` rows are never modified. See
 `docs/forecasting/PHASE_1_DATA_FOUNDATION.md`.
 
+For a full rebuild of `daily_mandi_price_aggregates` from the canonical
+`market_intel.mandi_prices` store, use the gated driver
+`.venv/bin/python scripts/rebuild_aggregates.py`: it is a read-only dry run
+by default (prints JSON counts); `--apply` runs masters → pair DQ →
+coverage pre-check → aggregates → observation-count post-check in one
+transaction (rolls back on any gap or mismatch) and needs explicit approval.
+
+The multi-horizon engine (seven direct per-horizon models, 7–180 days) is
+benchmarked with `.venv/bin/python scripts/horizon_benchmark.py` (from
+`services/forecast`): 12 calendar month-end folds, direct LightGBM vs
+naive/seasonal-naive on identical paired points, evaluated set chosen by the
+continuity bar (24 of the last 26 months, or missing months covered by
+verified upstream gaps) with every excluded series named. A horizon below
+the bar fails with the horizon named (exit 2); `--json` prints the full
+report. Read-only.
+
+Quantile bands and parent reconciliation (story 3.2):
+`app/forecasting/horizons.py` also fits three LightGBM quantile heads
+(α 0.10/0.50/0.90) per horizon; `app/forecasting/bands.py` requires an
+ordered P10 ≤ P50 ≤ P90 band (missing or crossed bands are refused, never
+served) and checks each parent forecast (district, state, commodity) against
+the sum of its children at the stated 2 % tolerance, reporting any breach
+without smoothing it; `app/forecasting/serve.py` writes served bands and
+their reconciliation records into `backtests.horizon_forecasts`.
+
+Out-of-time champion selection (story 3.3): `app/forecasting/selection.py`
+picks each (entity, horizon) champion as the lowest median-MAPE candidate on
+the paired fold rows of `benchmark.score_series` (tie order `naive` →
+`seasonal_naive` → `direct_lgbm`, never dict order), records the fold set and
+error it won on, and serves the baseline when no candidate beats naive
+(`baseline_served=true`, reason names the losing candidate; served point is
+the baseline value). Records live in `backtests.horizon_champions`;
+`champion_coverage(conn, run_id)` joins them to served pairs and reports the
+covered share with missing pairs named.
+
+Horizon policy (story 4.1): `app/horizon_policy.py` serves the seven
+supported horizons up to the 180-day cap on `GET /api/v1/market/forecast`
+(422 `INVALID_HORIZON` for unsupported or >180-day requests, never clamped);
+requests above a commodity's crop-class ceiling (`market_intel.commodity_entity`,
+unresolved → `other`/30 d) or beyond 30 days when the commodity's measured
+error exceeds the 25% perishable ceiling return 200 with
+`status: unsupported_horizon_for_crop`, a reason naming the ceiling (and
+measured error), and `forecast: null`.
+
 Fetches `MAX(arrival_date)+1 → today`, re-fetches the last 3 days, upserts
 into `market_intel.mandi_prices`, logs to `market_intel.daily_import_log`.
 Idempotent — safe to rerun.

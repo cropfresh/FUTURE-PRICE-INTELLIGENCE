@@ -13,6 +13,7 @@ import unittest
 from dataclasses import asdict
 
 from baselines import backtest, models
+from app.forecasting import benchmark, horizons
 
 
 def _d(y, m, day):
@@ -217,6 +218,241 @@ class RunSeriesTests(unittest.TestCase):
         for (_m, _h), s in stats.items():
             self.assertIn("approved", s)
             self.assertIn("wape", s)
+
+
+# ------------------------------------ multi-horizon benchmark harness (3.1)
+
+WINDOW_FIRST = _d(2024, 11, 1)
+WINDOW_LAST = _d(2026, 12, 1)
+AS_OF = _d(2026, 12, 16)
+
+
+def _dense(start, days, price_fn):
+    dates = [start + dt.timedelta(days=i) for i in range(days)]
+    prices = [float(price_fn(i)) for i in range(days)]
+    return dates, prices
+
+
+def _months_without(exclude=()):
+    exclude = set(exclude)
+    return {m for m in benchmark.window_months(WINDOW_FIRST, WINDOW_LAST)
+            if m not in exclude}
+
+
+class CalendarFoldTests(unittest.TestCase):
+    def test_folds_are_calendar_month_ends(self):
+        folds = benchmark.month_end_folds(_d(2026, 12, 16), 3)
+        self.assertEqual(folds, [_d(2026, 9, 30), _d(2026, 10, 31),
+                                 _d(2026, 11, 30)])
+        for f in folds:
+            self.assertEqual(benchmark.month_end(f), f)
+
+    def test_month_end_last_date_is_an_origin(self):
+        folds = benchmark.month_end_folds(_d(2026, 12, 31), 12)
+        self.assertEqual(folds[-1], _d(2026, 12, 31))
+        self.assertEqual(len(folds), 12)
+
+    def test_origins_step_by_calendar_month_not_rows(self):
+        folds = benchmark.month_end_folds(_d(2026, 12, 16), 6)
+        self.assertEqual(len(folds), 6)
+        for a, b in zip(folds, folds[1:]):
+            self.assertEqual(benchmark.month_end(a), a)
+            self.assertEqual(
+                benchmark.add_months(benchmark.month_start(a), 1),
+                benchmark.month_start(b))
+            self.assertTrue(28 <= (b - a).days <= 31)
+
+    def test_no_fold_crosses_its_origin_expanding(self):
+        dates, prices = _dense(_d(2024, 1, 1), 1000, lambda i: 100 + i * 0.1)
+        folds = benchmark.month_end_folds(dates[-1], 12)
+        prefixes = []
+        for origin in folds:
+            d, _ = horizons.series_until(dates, prices, origin)
+            self.assertLessEqual(max(d), origin)
+            prefixes.append(d)
+        self.assertTrue(set(prefixes[0]) < set(prefixes[-1]))
+        origin = folds[-1]
+        engine = horizons.HorizonEngine(14).fit(dates, prices, origin=origin)
+        prefix_d, prefix_p = horizons.series_until(dates, prices, origin)
+        rows, _ = horizons.direct_training_rows(prefix_d, prefix_p, 14)
+        self.assertEqual(engine.n_train_rows, len(rows))
+
+
+class ContinuitySelectionTests(unittest.TestCase):
+    def test_24_of_26_qualifies(self):
+        early = benchmark.window_months(WINDOW_FIRST, WINDOW_LAST)[:2]
+        ok, reason = benchmark.qualify_series(
+            _months_without(early), [], WINDOW_FIRST, WINDOW_LAST, AS_OF)
+        self.assertTrue(ok)
+        self.assertIn("24/26", reason)
+
+    def test_empty_recent_months_excluded_with_reason(self):
+        recent = benchmark.window_months(WINDOW_FIRST, WINDOW_LAST)[-8:]
+        ok, reason = benchmark.qualify_series(
+            _months_without(recent), [], WINDOW_FIRST, WINDOW_LAST, AS_OF)
+        self.assertFalse(ok)
+        self.assertIn("18/26", reason)
+        for m in recent:
+            self.assertIn(m.isoformat(), reason)
+
+    def test_verified_upstream_gap_covers_missing_months(self):
+        recent = benchmark.window_months(WINDOW_FIRST, WINDOW_LAST)[-4:]
+        gaps = [(m, benchmark.month_end(m)) for m in recent]
+        ok, reason = benchmark.qualify_series(
+            _months_without(recent), gaps, WINDOW_FIRST, WINDOW_LAST, AS_OF)
+        self.assertTrue(ok)
+        self.assertIn("verified upstream gaps", reason)
+
+    def test_partial_gap_does_not_cover(self):
+        recent = benchmark.window_months(WINDOW_FIRST, WINDOW_LAST)[-4:]
+        gaps = [(m, min(benchmark.month_end(m), AS_OF))
+                for m in recent[:-1]]
+        ok, reason = benchmark.qualify_series(
+            _months_without(recent), gaps, WINDOW_FIRST, WINDOW_LAST, AS_OF)
+        self.assertFalse(ok)
+        self.assertIn(recent[-1].isoformat(), reason)
+
+    def test_month_days_after_as_of_not_required(self):
+        recent = benchmark.window_months(WINDOW_FIRST, WINDOW_LAST)[-4:]
+        gaps = [(m, min(benchmark.month_end(m), AS_OF)) for m in recent]
+        ok, _ = benchmark.qualify_series(
+            _months_without(recent), gaps, WINDOW_FIRST, WINDOW_LAST, AS_OF)
+        self.assertTrue(ok)
+
+
+class ContinuityBarFailureTests(unittest.TestCase):
+    def test_below_bar_names_the_horizon(self):
+        evaluated = {h: ["A", "B"] for h in horizons.SUPPORTED_HORIZONS}
+        evaluated[90] = ["A"]
+        with self.assertRaises(benchmark.ContinuityBarError) as ctx:
+            benchmark.enforce_bar(evaluated, ["A", "B"])
+        msg = str(ctx.exception)
+        self.assertIn("90-day", msg)
+        self.assertIn("below the continuity bar", msg)
+        self.assertIn("B", msg)
+        self.assertEqual(ctx.exception.failures[0]["horizon"], 90)
+
+    def test_empty_horizons_fail_naming_each(self):
+        evaluated = {h: ["A"] for h in horizons.SUPPORTED_HORIZONS}
+        for h in (120, 180):
+            evaluated[h] = []
+        with self.assertRaises(benchmark.ContinuityBarError) as ctx:
+            benchmark.enforce_bar(evaluated, ["A"])
+        msg = str(ctx.exception)
+        self.assertIn("120-day", msg)
+        self.assertIn("180-day", msg)
+
+    def test_on_the_bar_passes(self):
+        evaluated = {h: ["A", "B"] for h in horizons.SUPPORTED_HORIZONS}
+        benchmark.enforce_bar(evaluated, ["A", "B"])
+
+    def test_only_requested_horizons_checked(self):
+        benchmark.enforce_bar({7: ["A"]}, ["A"])
+
+
+class PairedFairnessTests(unittest.TestCase):
+    def test_all_models_scored_on_identical_points(self):
+        dates, prices = _dense(
+            _d(2025, 1, 1), 700,
+            lambda i: 100 + i * 0.05 + 8 * ((i % 30) / 30.0))
+        folds = [dates[400], dates[430], dates[460]]
+        rows = benchmark.score_series("S", dates, prices, folds)
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertEqual(set(row["preds"]), set(benchmark.MODEL_NAMES))
+        stats = benchmark.summarize(rows)
+        self.assertEqual(set(stats), set(horizons.SUPPORTED_HORIZONS))
+        for h, hs in stats.items():
+            counts = {hs["models"][m]["n_points"]
+                      for m in benchmark.MODEL_NAMES}
+            self.assertEqual(len(counts), 1, (h, counts))
+            self.assertGreater(next(iter(counts)), 0)
+
+    def test_insufficient_history_drops_row_for_every_model(self):
+        # origin prefix 121 obs: h=90 has 31 training rows (>=30), h=120 has
+        # 1 (InsufficientHistory) — the row vanishes for baselines too.
+        dates, prices = _dense(_d(2025, 1, 1), 400, lambda i: 100 + i * 0.05)
+        rows = benchmark.score_series("S", dates, prices, [dates[120]])
+        self.assertEqual({r["horizon"] for r in rows},
+                         {7, 14, 30, 60, 90})
+        for row in rows:
+            self.assertEqual(set(row["preds"]), set(benchmark.MODEL_NAMES))
+
+    def test_exact_date_actuals_no_forward_fill(self):
+        dates, prices = _dense(_d(2025, 1, 1), 500, lambda i: 100 + i * 0.05)
+        origin = dates[400]
+        dropped = origin + dt.timedelta(days=7)
+        keep = [(d, p) for d, p in zip(dates, prices) if d != dropped]
+        d2, p2 = [d for d, _ in keep], [p for _, p in keep]
+        rows = benchmark.score_series("S", d2, p2, [origin])
+        points = {(r["origin"], r["horizon"]) for r in rows}
+        self.assertNotIn((origin, 7), points)
+        self.assertIn((origin, 14), points)
+
+
+class DegenerateExclusionTests(unittest.TestCase):
+    def test_below_min_scoring_price_excluded_and_counted(self):
+        def row(actual):
+            return {"series": "S", "horizon": 7,
+                    "origin": _d(2026, 1, 31), "target": _d(2026, 2, 7),
+                    "actual": actual,
+                    "preds": {m: actual for m in benchmark.MODEL_NAMES}}
+        stats = benchmark.summarize([row(100.0), row(100.5), row(0.5)])
+        self.assertEqual(stats[7]["n_rows"], 3)
+        self.assertEqual(stats[7]["n_degenerate"], 1)
+        for m in benchmark.MODEL_NAMES:
+            self.assertLess(stats[7]["models"][m]["mape_median_pct"], 1.0)
+            self.assertEqual(stats[7]["models"][m]["n_points"], 2)
+
+
+class BenchmarkReportTests(unittest.TestCase):
+    def test_report_has_seven_horizons_and_both_baselines_on_same_folds(self):
+        folds = [_d(2026, 6, 30), _d(2026, 7, 31), _d(2026, 8, 31)]
+        rows = []
+        for label, scale in (("A", 1.0), ("B", 1.2)):
+            dates, prices = _dense(
+                _d(2024, 10, 1), 890,
+                lambda i, s=scale: s * (100 + i * 0.05
+                                        + 6 * ((i % 30) / 30.0)))
+            rows.extend(benchmark.score_series(label, dates, prices, folds))
+        report = benchmark.build_report(rows, folds, ["A", "B"], [])
+        self.assertEqual(set(report["metrics"]),
+                         {str(h) for h in horizons.SUPPORTED_HORIZONS})
+        for h in horizons.SUPPORTED_HORIZONS:
+            models_stats = report["metrics"][str(h)]["models"]
+            self.assertEqual(set(models_stats),
+                             {benchmark.DIRECT, "naive", "seasonal_naive"})
+            n_points = {s["n_points"] for s in models_stats.values()}
+            self.assertEqual(len(n_points), 1)
+            self.assertGreater(next(iter(n_points)), 0)
+            for s in models_stats.values():
+                self.assertIsNotNone(s["mape_median_pct"])
+                self.assertIsNotNone(s["mape_mean_pct"])
+        self.assertEqual(report["evaluated"]["180"], ["A", "B"])
+
+
+class SessionSettingsTests(unittest.TestCase):
+    """INV-9: benchmark memory/planner settings are SET LOCAL, so they revert
+    when the benchmark transaction closes. Connects read-only to the live DB."""
+
+    def test_set_local_reverts_after_benchmark_step(self):
+        from app.db import connect
+        conn = connect(canonical_only=True)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SHOW work_mem")
+                before = cur.fetchone()[0]
+            with benchmark.benchmark_session(conn, work_mem="256MB"):
+                with conn.cursor() as cur:
+                    cur.execute("SHOW work_mem")
+                    inside = cur.fetchone()[0]
+            with conn.cursor() as cur:
+                cur.execute("SHOW work_mem")
+                after = cur.fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(inside, "256MB")
+        self.assertEqual(after, before)
 
 
 if __name__ == "__main__":
